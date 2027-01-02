@@ -1,6 +1,61 @@
 {
-  "alerts": {},
-  "breakouts": {},
+  "alerts": {
+    "BTCUSDT|BREAKDOWN": 1798884923.8931348
+  },
+  "breakouts": {
+    "ADAUSDT|SHORT": {
+      "confirm_bars": 2,
+      "confirmed_at": 1798876800.0,
+      "direction": "SHORT",
+      "level": {
+        "hi": 0.12385942857142858,
+        "lo": 0.12274057142857142,
+        "price": 0.12323142797319933,
+        "side": "SUPPORT",
+        "strength": 3.511764705882353,
+        "touches": 3
+      }
+    },
+    "BTCUSDT|SHORT": {
+      "confirm_bars": 2,
+      "confirmed_at": 1798876800.0,
+      "direction": "SHORT",
+      "level": {
+        "hi": 47738.609142857145,
+        "lo": 47579.390857142855,
+        "price": 47659.19746434231,
+        "side": "SUPPORT",
+        "strength": 2.783823529411765,
+        "touches": 2
+      }
+    },
+    "DOGEUSDT|SHORT": {
+      "confirm_bars": 2,
+      "confirmed_at": 1798876800.0,
+      "direction": "SHORT",
+      "level": {
+        "hi": 0.04541302857142857,
+        "lo": 0.04511697142857143,
+        "price": 0.04527626874448691,
+        "side": "SUPPORT",
+        "strength": 2.5007352941176473,
+        "touches": 2
+      }
+    },
+    "ENAUSDT|LONG": {
+      "confirm_bars": 3,
+      "confirmed_at": 1798876800.0,
+      "direction": "LONG",
+      "level": {
+        "hi": 0.10627457142857143,
+        "lo": 0.10528542857142857,
+        "price": 0.10577683778234086,
+        "side": "RESISTANCE",
+        "strength": 1.7904411764705883,
+        "touches": 2
+      }
+    }
+  },
   "market_caps": {
     "AAPL": {
       "fetched_at": 1798883195.650128,
