@@ -1,0 +1,1082 @@
+{
+  "alerts": {},
+  "breakouts": {},
+  "market_caps": {
+    "AAPL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "AAVE": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "aave-new",
+        "market_cap": 1401402166.0,
+        "name": "Aave",
+        "rank": 56,
+        "symbol": "AAVE"
+      }
+    },
+    "ADA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "ada-cardano",
+        "market_cap": 4615883302.0,
+        "name": "Cardano",
+        "rank": 23,
+        "symbol": "ADA"
+      }
+    },
+    "AKE": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "ake-akedo",
+        "market_cap": 7451513.0,
+        "name": "Akedo",
+        "rank": 797,
+        "symbol": "AKE"
+      }
+    },
+    "AMD": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "ANT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "APT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "apt-aptos",
+        "market_cap": 271451160.0,
+        "name": "Aptos",
+        "rank": 128,
+        "symbol": "APT"
+      }
+    },
+    "ARB": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "arb-arbitrum",
+        "market_cap": 630226973.0,
+        "name": "Arbitrum",
+        "rank": 89,
+        "symbol": "ARB"
+      }
+    },
+    "ARIA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "aria-ariaai",
+        "market_cap": 20118682.0,
+        "name": "Aria.AI",
+        "rank": 519,
+        "symbol": "ARIA"
+      }
+    },
+    "AVAX": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "avax-avalanche",
+        "market_cap": 2375162413.0,
+        "name": "Avalanche",
+        "rank": 38,
+        "symbol": "AVAX"
+      }
+    },
+    "AVGO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "AVNT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "avantis",
+        "market_cap": 22640496.0,
+        "name": "Veranta",
+        "rank": 484,
+        "symbol": "AVNT"
+      }
+    },
+    "BAN": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "bansol-comedian",
+        "market_cap": 107850300.0,
+        "name": "Comedian",
+        "rank": 196,
+        "symbol": "BAN"
+      }
+    },
+    "BANANA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "BASED": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "based-based",
+        "market_cap": 11889272.0,
+        "name": "Based",
+        "rank": 660,
+        "symbol": "BASED"
+      }
+    },
+    "BCH": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "bch-bitcoin-cash",
+        "market_cap": 3562253574.0,
+        "name": "Bitcoin Cash",
+        "rank": 28,
+        "symbol": "BCH"
+      }
+    },
+    "BEAT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "BICO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "bico-biconomy",
+        "market_cap": 8904042.0,
+        "name": "Biconomy",
+        "rank": 743,
+        "symbol": "BICO"
+      }
+    },
+    "BLESS": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "bless-bless",
+        "market_cap": 15990534.0,
+        "name": "Bless",
+        "rank": 579,
+        "symbol": "BLESS"
+      }
+    },
+    "BNB": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "bnb-binance-coin",
+        "market_cap": 58826103465.0,
+        "name": "BNB",
+        "rank": 5,
+        "symbol": "BNB"
+      }
+    },
+    "BTC": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "btc-bitcoin",
+        "market_cap": 946539456008.0,
+        "name": "Bitcoin",
+        "rank": 1,
+        "symbol": "BTC"
+      }
+    },
+    "BTW": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "btw-bitway",
+        "market_cap": 183670501.0,
+        "name": "Bitway",
+        "rank": 153,
+        "symbol": "BTW"
+      }
+    },
+    "BZ": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "CASHCAT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "cashcat-cash-cat",
+        "market_cap": 46394938.0,
+        "name": "Cash Cat",
+        "rank": 322,
+        "symbol": "CASHCAT"
+      }
+    },
+    "CL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "CLO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "clo-callisto-network",
+        "market_cap": 169274045.0,
+        "name": "Callisto Network",
+        "rank": 160,
+        "symbol": "CLO"
+      }
+    },
+    "COIN": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "CRCL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "DASH": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "dash-dash",
+        "market_cap": 406009719.0,
+        "name": "Dash",
+        "rank": 110,
+        "symbol": "DASH"
+      }
+    },
+    "DOGE": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "doge-dogecoin",
+        "market_cap": 6904464715.0,
+        "name": "Dogecoin",
+        "rank": 16,
+        "symbol": "DOGE"
+      }
+    },
+    "DOT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "DRAM": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "ENA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "ena-ethena",
+        "market_cap": 1529212469.0,
+        "name": "Ethena",
+        "rank": 53,
+        "symbol": "ENA"
+      }
+    },
+    "ETC": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "etc-ethereum-classic",
+        "market_cap": 709892067.0,
+        "name": "Ethereum Classic",
+        "rank": 78,
+        "symbol": "ETC"
+      }
+    },
+    "ETH": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "eth-ethereum",
+        "market_cap": 186614361479.0,
+        "name": "Ethereum",
+        "rank": 2,
+        "symbol": "ETH"
+      }
+    },
+    "ETHFI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "ethfi-etherfi",
+        "market_cap": 285354703.0,
+        "name": "Ether.fi",
+        "rank": 126,
+        "symbol": "ETHFI"
+      }
+    },
+    "EVAA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "evaa-evaa-protocol",
+        "market_cap": 6821265.0,
+        "name": "EVAA Protocol",
+        "rank": 821,
+        "symbol": "EVAA"
+      }
+    },
+    "EWY": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "FARTCOIN": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "fartcoin-fartcoin",
+        "market_cap": 65151907.0,
+        "name": "Fartcoin",
+        "rank": 267,
+        "symbol": "FARTCOIN"
+      }
+    },
+    "FET": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "fetch-ai",
+        "market_cap": 176985520.0,
+        "name": "Artificial Superintelligence Alliance",
+        "rank": 154,
+        "symbol": "FET"
+      }
+    },
+    "FIL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "fil-filecoin",
+        "market_cap": 365904079.0,
+        "name": "Filecoin",
+        "rank": 114,
+        "symbol": "FIL"
+      }
+    },
+    "GALA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "gala-gala",
+        "market_cap": 26481675.0,
+        "name": "Gala",
+        "rank": 436,
+        "symbol": "GALA"
+      }
+    },
+    "GOOGL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "GT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "gt-gatechain-token",
+        "market_cap": 742568830.0,
+        "name": "GateToken",
+        "rank": 75,
+        "symbol": "GT"
+      }
+    },
+    "HEMI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "hemi-hemi",
+        "market_cap": 2044222.0,
+        "name": "Hemi",
+        "rank": 1150,
+        "symbol": "HEMI"
+      }
+    },
+    "HOME": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "home-home2",
+        "market_cap": 39875630.0,
+        "name": "Home",
+        "rank": 341,
+        "symbol": "HOME"
+      }
+    },
+    "HYPE": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "hype-hyperliquid",
+        "market_cap": 15829080486.0,
+        "name": "Hyperliquid",
+        "rank": 9,
+        "symbol": "HYPE"
+      }
+    },
+    "ICP": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "icp-internet-computer",
+        "market_cap": 735691063.0,
+        "name": "Internet Computer",
+        "rank": 76,
+        "symbol": "ICP"
+      }
+    },
+    "INIT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "init-initia",
+        "market_cap": 32737323.0,
+        "name": "Initia",
+        "rank": 387,
+        "symbol": "INIT"
+      }
+    },
+    "INJ": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "inj-injective-protocol",
+        "market_cap": 458414870.0,
+        "name": "Injective Protocol",
+        "rank": 108,
+        "symbol": "INJ"
+      }
+    },
+    "INTC": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "JELLYJELLY": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "jellyjelly-jelly-my-jelly",
+        "market_cap": 37867657.0,
+        "name": "Jelly-My-Jelly",
+        "rank": 351,
+        "symbol": "JELLYJELLY"
+      }
+    },
+    "KAITO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "kaito-kaito",
+        "market_cap": 24316427.0,
+        "name": "KAITO",
+        "rank": 456,
+        "symbol": "KAITO"
+      }
+    },
+    "KORU": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "LINK": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "link-chainlink",
+        "market_cap": 5515173608.0,
+        "name": "Chainlink",
+        "rank": 20,
+        "symbol": "LINK"
+      }
+    },
+    "LIT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "lit-lighter",
+        "market_cap": 566746687.0,
+        "name": "Lighter",
+        "rank": 95,
+        "symbol": "LIT"
+      }
+    },
+    "LITE": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "LTC": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "M": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "m-memecore",
+        "market_cap": 927540397.0,
+        "name": "MemeCore",
+        "rank": 66,
+        "symbol": "M"
+      }
+    },
+    "MAGMA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "magma-magma-finance",
+        "market_cap": 640845922.0,
+        "name": "Magma Finance",
+        "rank": 87,
+        "symbol": "MAGMA"
+      }
+    },
+    "MRVL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "MSTR": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "MU": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "NBIS": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "NEAR": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "near-near-protocol",
+        "market_cap": 3205401955.0,
+        "name": "Near Protocol",
+        "rank": 31,
+        "symbol": "NEAR"
+      }
+    },
+    "NG": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "NVDA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "O": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "o-o1exchange",
+        "market_cap": 22585767.0,
+        "name": "o1.exchange",
+        "rank": 478,
+        "symbol": "O"
+      }
+    },
+    "ONDO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "ondo-ondo",
+        "market_cap": 626544120.0,
+        "name": "Ondo",
+        "rank": 91,
+        "symbol": "ONDO"
+      }
+    },
+    "OP": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "op-optimism",
+        "market_cap": 136092971.0,
+        "name": "Optimism",
+        "rank": 175,
+        "symbol": "OP"
+      }
+    },
+    "ORCL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "ORDI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "ordi-ordinals",
+        "market_cap": 43380941.0,
+        "name": "Ordinals",
+        "rank": 331,
+        "symbol": "ORDI"
+      }
+    },
+    "PAXG": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "paxg-pax-gold",
+        "market_cap": 1531149468.0,
+        "name": "PAX Gold",
+        "rank": 52,
+        "symbol": "PAXG"
+      }
+    },
+    "PENGU": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "pengu-pudgy-penguins",
+        "market_cap": 212285140.0,
+        "name": "Pudgy Penguins",
+        "rank": 145,
+        "symbol": "PENGU"
+      }
+    },
+    "PEPE": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "PI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "pi2-pi-network",
+        "market_cap": 666683535.0,
+        "name": "Pi Network",
+        "rank": 85,
+        "symbol": "PI"
+      }
+    },
+    "PIEVERSE": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "pieverse-pieverse",
+        "market_cap": 744585861.0,
+        "name": "Pieverse",
+        "rank": 74,
+        "symbol": "PIEVERSE"
+      }
+    },
+    "PLTR": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "POPCAT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "popcat-popcat",
+        "market_cap": 27872932.0,
+        "name": "Popcat",
+        "rank": 416,
+        "symbol": "POPCAT"
+      }
+    },
+    "POWER": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "power-power-protocol",
+        "market_cap": 19900438.0,
+        "name": "Power Protocol",
+        "rank": 522,
+        "symbol": "POWER"
+      }
+    },
+    "PRL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "PUMP": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "QNT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "qnt-quant",
+        "market_cap": 1662916560.0,
+        "name": "Quant",
+        "rank": 48,
+        "symbol": "QNT"
+      }
+    },
+    "QQQ": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "RIVER": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "river-river",
+        "market_cap": 41301721.0,
+        "name": "River",
+        "rank": 335,
+        "symbol": "RIVER"
+      }
+    },
+    "RKLB": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SAMSUNG": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SHIB": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SKHY": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "skhy-sk-hynix-backpack-securities",
+        "market_cap": 2590341.0,
+        "name": "SK Hynix (Backpack Securities)",
+        "rank": 1091,
+        "symbol": "SKHY"
+      }
+    },
+    "SKHYNIX": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SKYAI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "skyai-skyai",
+        "market_cap": 18345364.0,
+        "name": "SKYAI",
+        "rank": 538,
+        "symbol": "SKYAI"
+      }
+    },
+    "SNDK": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SNXX": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SOL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SOXL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SOXS": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SPCX": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "SPY": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "STRK": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "strk-starknet",
+        "market_cap": 592369550.0,
+        "name": "Starknet",
+        "rank": 93,
+        "symbol": "STRK"
+      }
+    },
+    "SUI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "sui-sui",
+        "market_cap": 2169234002.0,
+        "name": "Sui",
+        "rank": 39,
+        "symbol": "SUI"
+      }
+    },
+    "TAO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "tao-bittensor",
+        "market_cap": 1729409693.0,
+        "name": "BitTensor",
+        "rank": 46,
+        "symbol": "TAO"
+      }
+    },
+    "TIA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "tia-celestia",
+        "market_cap": 235916324.0,
+        "name": "Celestia",
+        "rank": 137,
+        "symbol": "TIA"
+      }
+    },
+    "TLM": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "tlm-alien-worlds",
+        "market_cap": 5063093.0,
+        "name": "Alien Worlds",
+        "rank": 903,
+        "symbol": "TLM"
+      }
+    },
+    "TRUMP": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "trump-official-trump",
+        "market_cap": 255325439.0,
+        "name": "OFFICIAL TRUMP",
+        "rank": 132,
+        "symbol": "TRUMP"
+      }
+    },
+    "TRX": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "trx-tron",
+        "market_cap": 26830571870.0,
+        "name": "TRON",
+        "rank": 8,
+        "symbol": "TRX"
+      }
+    },
+    "TSLA": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "TSM": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "TURBO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "turbo-turbo",
+        "market_cap": 35676252.0,
+        "name": "Turbo",
+        "rank": 371,
+        "symbol": "TURBO"
+      }
+    },
+    "UB": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "ub-unibase",
+        "market_cap": 207801198.0,
+        "name": "Unibase",
+        "rank": 146,
+        "symbol": "UB"
+      }
+    },
+    "UNI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "uni-uniswap",
+        "market_cap": 2700683125.0,
+        "name": "Uniswap",
+        "rank": 35,
+        "symbol": "UNI"
+      }
+    },
+    "US": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "USELESS": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "useless-useless-coin",
+        "market_cap": 91813228.0,
+        "name": "Useless Coin",
+        "rank": 224,
+        "symbol": "USELESS"
+      }
+    },
+    "VIRTUAL": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "virtual-virtual-protocol",
+        "market_cap": 173195038.0,
+        "name": "Virtuals Protocol",
+        "rank": 158,
+        "symbol": "VIRTUAL"
+      }
+    },
+    "VVV": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "vvv-venice-token",
+        "market_cap": 1736054842.0,
+        "name": "Venice Token",
+        "rank": 45,
+        "symbol": "VVV"
+      }
+    },
+    "WIF": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "wif-dogwifcoin",
+        "market_cap": 108130568.0,
+        "name": "dogwifhat",
+        "rank": 205,
+        "symbol": "WIF"
+      }
+    },
+    "WLD": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "wld-worldcoin",
+        "market_cap": 832262977.0,
+        "name": "Worldcoin",
+        "rank": 69,
+        "symbol": "WLD"
+      }
+    },
+    "WLFI": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "wlfi-official-world-liberty-financial",
+        "market_cap": 164574488.0,
+        "name": "Official World Liberty Financial",
+        "rank": 163,
+        "symbol": "WLFI"
+      }
+    },
+    "XAG": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "XAU": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "XAUT": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "xaut-tether-gold",
+        "market_cap": 2868196944.0,
+        "name": "Tether Gold",
+        "rank": 34,
+        "symbol": "XAUT"
+      }
+    },
+    "XLM": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "xlm-stellar",
+        "market_cap": 3684744970.0,
+        "name": "Stellar",
+        "rank": 27,
+        "symbol": "XLM"
+      }
+    },
+    "XRP": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "ZEC": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": null
+    },
+    "ZRO": {
+      "fetched_at": 1798883195.650128,
+      "override": "",
+      "record": {
+        "id": "zro-layerzero",
+        "market_cap": 57761662.0,
+        "name": "LayerZero",
+        "rank": 289,
+        "symbol": "ZRO"
+      }
+    }
+  }
+}
