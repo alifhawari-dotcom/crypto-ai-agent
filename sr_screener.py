@@ -35,6 +35,7 @@ COINPAPRIKA = "https://api.coinpaprika.com/v1"
 BYBIT = "https://api.bybit.com/v5/market"
 MAP_FILE = Path(__file__).with_name("marketcap_symbol_map.json")
 STATE_FILE = Path(__file__).with_name("sr_state.json")
+BYBIT_SYMBOLS_FILE = Path(__file__).with_name("bybit_symbols.json")
 
 # First-pass defaults; adjust only after observing scan volume and false positives.
 MIN_MARKET_CAP = float(os.getenv("SR_MIN_MARKET_CAP", "1000000000"))
@@ -86,16 +87,20 @@ async def get_json(
     url: str,
     params: dict[str, Any] | None = None,
     label: str = "request",
+    return_http_status: bool = False,
 ) -> Any:
+    last_status: int | None = None
     for attempt in range(RETRIES):
         try:
             timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT)
             async with session.get(url, params=params, timeout=timeout) as response:
+                last_status = response.status
                 if response.status == 200:
-                    return await response.json()
+                    body = await response.json()
+                    return (response.status, body) if return_http_status else body
                 if response.status in (403, 451):
                     log.warning("%s blocked (HTTP %s)", label, response.status)
-                    return None
+                    return (response.status, None) if return_http_status else None
                 if response.status == 429:
                     await asyncio.sleep(2 + attempt * 2)
                 elif response.status >= 500:
@@ -103,12 +108,88 @@ async def get_json(
                 else:
                     body = (await response.text())[:240]
                     log.warning("%s HTTP %s: %s", label, response.status, body)
-                    return None
+                    return (response.status, None) if return_http_status else None
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             log.warning("%s attempt %s: %s", label, attempt + 1, exc)
         if attempt < RETRIES - 1:
             await asyncio.sleep(1 + attempt)
-    return None
+    return (last_status, None) if return_http_status else None
+
+
+def normalize_bybit_symbol(value: Any) -> str | None:
+    """Normalize a linear USDT symbol; discard values that cannot be symbols."""
+    if not isinstance(value, str):
+        return None
+    symbol = "".join(value.split()).upper()
+    if not symbol.endswith("USDT") or len(symbol) <= 4:
+        return None
+    return symbol
+
+
+def load_bybit_symbols(path: Path | None = None) -> set[str] | None:
+    """Load and validate the historical allowlist; None means invalid/unavailable."""
+    source = path or BYBIT_SYMBOLS_FILE
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        log.error("Bybit symbol allowlist missing: %s; scanner stopped.", source.name)
+        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        log.error("Bybit symbol allowlist unreadable or malformed (%s): %s; scanner stopped.",
+                  source.name, exc)
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("symbols"), list):
+        log.error("Bybit symbol allowlist has invalid structure (%s); scanner stopped.", source.name)
+        return None
+
+    raw_symbols = data["symbols"]
+    declared_count = data.get("count")
+    if declared_count is not None and (
+        not isinstance(declared_count, int) or isinstance(declared_count, bool)
+        or declared_count != len(raw_symbols)
+    ):
+        log.error("Bybit symbol allowlist count does not match its list (%s); scanner stopped.",
+                  source.name)
+        return None
+
+    normalized: list[str] = []
+    invalid = 0
+    for value in raw_symbols:
+        symbol = normalize_bybit_symbol(value)
+        if symbol is None:
+            invalid += 1
+        else:
+            normalized.append(symbol)
+    if invalid:
+        log.error("Bybit symbol allowlist contains %d invalid symbol(s) (%s); scanner stopped.",
+                  invalid, source.name)
+        return None
+    result = set(normalized)
+    log.info("Local Bybit allowlist loaded: %d symbols (%d unique, %d duplicate entr%s).",
+             len(raw_symbols), len(result), len(raw_symbols) - len(result),
+             "y" if len(raw_symbols) - len(result) == 1 else "ies")
+    return result
+
+
+def partition_bybit_allowlist(
+    rows: list[dict], allowlist: set[str],
+) -> tuple[list[dict], list[dict]]:
+    matched, unmatched = [], []
+    for row in rows:
+        symbol = normalize_bybit_symbol(row.get("symbol"))
+        (matched if symbol in allowlist else unmatched).append(row)
+    return matched, unmatched
+
+
+def venue_basis_pct(bybit_price: float, gate_price: float) -> float | None:
+    if bybit_price <= 0 or gate_price <= 0:
+        return None
+    return abs(bybit_price / gate_price - 1.0) * 100.0
+
+
+def venue_basis_passes(bybit_price: float, gate_price: float) -> bool:
+    basis = venue_basis_pct(bybit_price, gate_price)
+    return basis is not None and basis <= MAX_VENUE_BASIS_PCT
 
 
 def load_symbol_overrides() -> dict[str, str]:
@@ -237,14 +318,22 @@ async def fetch_bybit_1h(
     Turnover is summed across 24 completed 1H candles, in USDT for linear pairs.
     """
     async with semaphore:
-        data = await get_json(
+        status, data = await get_json(
             session, f"{BYBIT}/kline",
             {"category": "linear", "symbol": symbol, "interval": "60", "limit": 30},
             f"Bybit K-line {symbol}",
+            return_http_status=True,
         )
+    if status in (403, 451):
+        return {"verification_status": f"http_{status}"}
+    if status != 200:
+        return {"verification_status": "request_failed"}
     if not isinstance(data, dict) or data.get("retCode") != 0:
-        return None
-    raw = ((data.get("result") or {}).get("list")) or []
+        return {"verification_status": "api_unverified"}
+    result = data.get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("list"), list):
+        return {"verification_status": "api_unverified"}
+    raw = result["list"]
     candles = []
     now_ms = int(time.time() * 1000)
     for item in raw:
@@ -252,20 +341,22 @@ async def fetch_bybit_1h(
             continue
         try:
             start_ms = int(item[0])
-            close = float(item[4])
-            turnover = float(item[6])
         except (TypeError, ValueError):
             continue
-        if start_ms + 3_600_000 <= now_ms and close > 0:
+        close = num(item[4])
+        turnover = num(item[6])
+        if (close is not None and close > 0 and turnover is not None and turnover >= 0
+                and start_ms + 3_600_000 <= now_ms):
             candles.append((start_ms, turnover, close))
     candles.sort(key=lambda x: x[0])
     candles = candles[-24:]
     if len(candles) < 24:
-        return None
+        return {"verification_status": "insufficient_candles"}
     latest_age = (now_ms - candles[-1][0]) / 1000
     if latest_age > 2 * 3600:
-        return None
+        return {"verification_status": "stale_data"}
     return {
+        "verification_status": "verified",
         "bybit_turnover": sum(x[1] for x in candles), "bybit_bars": len(candles),
         "bybit_last_close": candles[-1][2], "bybit_prev_close": candles[-2][2],
     }
@@ -848,10 +939,13 @@ def evaluate_candidate(
     price = num(item.get("bybit_last_close"), gate_close) or gate_close
     if gate_close <= 0 or price <= 0:
         return []
-    basis = price / gate_close
-    basis_pct = abs(basis - 1.0) * 100.0
-    if basis_pct > MAX_VENUE_BASIS_PCT:
+    basis_pct = venue_basis_pct(price, gate_close)
+    if basis_pct is None or basis_pct > MAX_VENUE_BASIS_PCT:
+        log.info("%s rejected: Gate/Bybit price basis %s exceeds %.2f%% or is invalid.",
+                 item["symbol"], "n/a" if basis_pct is None else f"{basis_pct:.3f}%",
+                 MAX_VENUE_BASIS_PCT)
         return []
+    basis = price / gate_close
     c1 = scale_price_rows(candles1, basis)
     c4 = scale_price_rows(candles4, basis)
     levels, atr4 = build_sr_levels(c4)
@@ -1128,7 +1222,12 @@ async def send_telegram(session: aiohttp.ClientSession, message: str, dry_run: b
     return True
 
 
-async def _scan_with_state(session: aiohttp.ClientSession, dry_run: bool, state: dict) -> int:
+async def _scan_with_state(
+    session: aiohttp.ClientSession,
+    dry_run: bool,
+    state: dict,
+    bybit_allowlist: set[str],
+) -> int:
     overrides = load_symbol_overrides()
     gate_rows = await fetch_gate_universe(session)
     if not gate_rows:
@@ -1156,19 +1255,65 @@ async def _scan_with_state(session: aiohttp.ClientSession, dry_run: bool, state:
         log.info("No asset passed market-cap + Gate turnover filters.")
         return 0
 
+    allowlisted, unmatched = partition_bybit_allowlist(universe, bybit_allowlist)
+    log.info("Local Bybit allowlist matched: %d | unmatched: %d (market-cap-qualified set)",
+             len(allowlisted), len(unmatched))
+    for item in unmatched:
+        log.info("%s is not in local historical Bybit allowlist; excluded before live check.",
+                 item["symbol"])
+    if not allowlisted:
+        log.info("No market-cap-qualified symbol is in local Bybit allowlist.")
+        log.info("Live Bybit verified: 0 | Bybit HTTP 403: 0 | turnover qualified: 0 | final candidates: 0")
+        return 0
+
     bybit_results = await asyncio.gather(*[
-        fetch_bybit_1h(session, x["symbol"], sem) for x in universe
+        fetch_bybit_1h(session, x["symbol"], sem) for x in allowlisted
     ], return_exceptions=True)
     validated = []
-    for item, result in zip(universe, bybit_results):
-        if isinstance(result, dict) and result["bybit_turnover"] >= MIN_BYBIT_TURNOVER:
+    live_verified = http_403 = http_451 = request_unverified = turnover_below = 0
+    for item, result in zip(allowlisted, bybit_results):
+        if isinstance(result, BaseException):
+            request_unverified += 1
+            log.warning("%s local allowlist matched; live Bybit verification failed: %s",
+                        item["symbol"], result)
+            continue
+        if not isinstance(result, dict):
+            request_unverified += 1
+            log.warning("%s local allowlist matched; live Bybit verification returned no result.",
+                        item["symbol"])
+            continue
+        verification = result.get("verification_status")
+        if verification == "http_403":
+            http_403 += 1
+            log.warning("%s is in the local historical allowlist; live Bybit availability, "
+                        "turnover, and price basis are unverified (HTTP 403).", item["symbol"])
+            continue
+        if verification == "http_451":
+            http_451 += 1
+            log.warning("%s is in the local historical allowlist; live Bybit availability, "
+                        "turnover, and price basis are unverified (HTTP 451).", item["symbol"])
+            continue
+        if verification != "verified":
+            request_unverified += 1
+            log.info("%s local allowlist matched; live Bybit validation incomplete: %s.",
+                     item["symbol"], verification or "unknown")
+            continue
+        live_verified += 1
+        if result["bybit_turnover"] >= MIN_BYBIT_TURNOVER:
             validated.append({**item, **result})
         else:
-            log.info("Bybit USDT perpetual/24H turnover not verified for %s; excluded.", item["symbol"])
-    log.info("Bybit verified with turnover >= %s: %d/%d",
-             usd(MIN_BYBIT_TURNOVER), len(validated), len(universe))
+            turnover_below += 1
+            log.info("%s live Bybit verified, but 24H turnover %s is below minimum %s.",
+                     item["symbol"], usd(result["bybit_turnover"]), usd(MIN_BYBIT_TURNOVER))
+    log.info("Live Bybit verified: %d | Bybit HTTP 403: %d | HTTP 451: %d | "
+             "other live-unverified: %d | turnover below minimum: %d | turnover qualified: %d",
+             live_verified, http_403, http_451, request_unverified, turnover_below, len(validated))
+    if http_403 or http_451:
+        log.warning("Allowlist membership is historical only; blocked symbols remain live-unverified, "
+                    "not confirmed unavailable.")
     if not validated:
         log.info("No asset passed Bybit availability + turnover filter.")
+        log.info("Setup detection and RR calculation not reached; final candidates: 0.")
         return 0
 
     breakout_state = state.setdefault("breakouts", {})
@@ -1209,7 +1354,8 @@ async def _scan_with_state(session: aiohttp.ClientSession, dry_run: bool, state:
         -(x.get("rvol_alert") or 0.0),
         -(abs(x["oi1"]) if x["oi1"] is not None else 0.0),
     ))
-    log.info("Setups found: %d/%d Bybit-validated assets", len(candidates), len(validated))
+    log.info("Setup and RR analysis completed for %d Bybit turnover-qualified asset(s).", len(validated))
+    log.info("Final candidates: %d", len(candidates))
     if not candidates:
         log.info("No S/R setup passed. No Telegram message sent.")
         return 0
@@ -1230,12 +1376,15 @@ async def _scan_with_state(session: aiohttp.ClientSession, dry_run: bool, state:
 
 
 async def scan(dry_run: bool = False) -> int:
+    bybit_allowlist = load_bybit_symbols()
+    if bybit_allowlist is None:
+        return 2
     state = load_state()
     headers = {"Accept": "application/json", "User-Agent": "crypto-ai-agent-sr/1.0"}
     connector = aiohttp.TCPConnector(limit=SEM_N * 2, ttl_dns_cache=300)
     try:
         async with aiohttp.ClientSession(headers=headers, connector=connector) as session:
-            return await _scan_with_state(session, dry_run, state)
+            return await _scan_with_state(session, dry_run, state, bybit_allowlist)
     finally:
         if not dry_run and save_state(state):
             log.info("S/R state updated.")
@@ -1378,6 +1527,65 @@ def selftest() -> int:
     assert "MARKET BEARISH KUAT · skor -0.76" in compact_message
     assert "COUNTER-REGIME" in compact_message
     assert "CMF" not in compact_message and "Funding" not in compact_message
+
+    # Historical Bybit allowlist is a filter only; live K-line checks remain required.
+    assert normalize_bybit_symbol(" eth usdt \t") == "ETHUSDT"
+    assert normalize_bybit_symbol(" ") is None
+    real_allowlist = load_bybit_symbols()
+    assert real_allowlist is not None and "ETHUSDT" in real_allowlist
+    gate_test_rows = [{"symbol": " ethusdt "}, {"symbol": "NOTLISTEDUSDT"}]
+    matched, unmatched = partition_bybit_allowlist(gate_test_rows, {"ETHUSDT"})
+    assert len(matched) == 1 and matched[0] == gate_test_rows[0]
+    assert len(unmatched) == 1 and unmatched[0] == gate_test_rows[1]
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        assert load_bybit_symbols(folder / "missing.json") is None
+        malformed = folder / "malformed.json"
+        malformed.write_text("{not-json", encoding="utf-8")
+        assert load_bybit_symbols(malformed) is None
+        duplicates = folder / "duplicates.json"
+        duplicates.write_text(json.dumps({"count": 2,
+                                          "symbols": [" ethusdt ", "ETHUSDT"]}),
+                              encoding="utf-8")
+        duplicate_symbols = load_bybit_symbols(duplicates)
+        assert duplicate_symbols == {"ETHUSDT"}
+
+    global get_json
+    original_get_json = get_json
+    now_ms = int(time.time() * 1000)
+    last_closed_start = (now_ms // 3_600_000 - 1) * 3_600_000
+
+    def mocked_kline_response(turnover_per_bar: float) -> dict:
+        rows = []
+        for index in range(24):
+            start_ms = last_closed_start - (23 - index) * 3_600_000
+            rows.append([str(start_ms), "100", "101", "99", "100", "10",
+                         str(turnover_per_bar)])
+        return {"retCode": 0, "result": {"list": rows}}
+
+    async def mocked_bybit_get_json(_session, _url, params=None, _label=None, **kwargs):
+        if params["symbol"] == "TEST403USDT":
+            return 403, None
+        if params["symbol"] == "TESTLOWUSDT":
+            return 200, mocked_kline_response(100_000.0)
+        return 200, mocked_kline_response(250_000.0)
+
+    get_json = mocked_bybit_get_json
+    try:
+        mock_sem = asyncio.Semaphore(1)
+        blocked = asyncio.run(fetch_bybit_1h(None, "TEST403USDT", mock_sem))
+        verified = asyncio.run(fetch_bybit_1h(None, "TESTOKUSDT", mock_sem))
+        low_turnover = asyncio.run(fetch_bybit_1h(None, "TESTLOWUSDT", mock_sem))
+    finally:
+        get_json = original_get_json
+    assert blocked == {"verification_status": "http_403"}
+    assert verified["verification_status"] == "verified" and verified["bybit_bars"] == 24
+    assert verified["bybit_turnover"] >= MIN_BYBIT_TURNOVER
+    assert low_turnover["verification_status"] == "verified"
+    assert low_turnover["bybit_turnover"] < MIN_BYBIT_TURNOVER
+    assert venue_basis_passes(100.5, 100.0)
+    assert not venue_basis_passes(101.1, 100.0)
+
     global STATE_FILE
     original_state_file = STATE_FILE
     try:
@@ -1399,7 +1607,8 @@ def selftest() -> int:
         assert not asyncio.run(send_telegram(None, "mock alert", dry_run=False))
     finally:
         TG_TOKEN, TG_CHAT = original_tg
-    print("SELFTEST OK: daily EMA/ADX/DI/ER context, market breadth regime, S/R, reversal, confirmed 4H breakout/breakdown, persisted breakout/retest, OI/volume confirmation, compact alerts, dedupe state and RR filter")
+    print("SELFTEST OK: S/R strategy, Bybit allowlist validation/matching, 403 handling, "
+          "live 24-candle verification, turnover and basis filters, persisted breakout/dedupe state")
     return 0
 
 
