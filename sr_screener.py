@@ -2,7 +2,8 @@
 """Hourly Support/Resistance market scanner for Gate.io data + Bybit execution validation.
 
 Pipeline: CoinPaprika market cap -> Gate USDT futures turnover -> Bybit USDT
-perpetual availability/24h turnover -> 1D trend -> 4H S/R -> RVOL/OI context.
+perpetual/24H turnover -> 1D directional context -> 4H S/R reversal, breakout
+and persisted retest -> market-regime, RVOL and OI context.
 
 The scanner is intentionally a watchlist generator, not an automatic entry system.
 All market thresholds are configurable via environment variables.
@@ -16,6 +17,7 @@ import json
 import logging
 import math
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from datetime import datetime, timezone, timedelta
 
 import aiohttp
 import numpy as np
+from oi_screener import classify_regime, compute_regime_score
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("sr")
@@ -47,11 +50,17 @@ REVERSAL_WICK_BODY_RATIO = float(os.getenv("SR_REVERSAL_WICK_BODY_RATIO", "0.80"
 NEAR_ATR = float(os.getenv("SR_NEAR_ATR", "0.50"))
 BREAKOUT_MAX_ATR = float(os.getenv("SR_BREAKOUT_MAX_ATR", "1.20"))
 MIN_LEVEL_STRENGTH = float(os.getenv("SR_MIN_LEVEL_STRENGTH", "1.5"))
+DAILY_ADX_TREND = float(os.getenv("SR_DAILY_ADX_TREND", "20"))
+DAILY_ER_TREND = float(os.getenv("SR_DAILY_ER_TREND", "0.30"))
 MIN_RR = float(os.getenv("SR_MIN_RR", "2.0"))
 STOP_BUFFER_ATR = float(os.getenv("SR_STOP_BUFFER_ATR", "0.25"))
 DEDUPE_HOURS = float(os.getenv("SR_DEDUPE_HOURS", "4"))
 MAX_ALERTS = int(os.getenv("SR_MAX_ALERTS", "5"))
 MAX_UNIVERSE = int(os.getenv("SR_MAX_UNIVERSE", "250"))
+BREADTH_SAMPLE = 40
+MARKET_CAP_CACHE_TTL = int(os.getenv("SR_MARKET_CAP_CACHE_TTL", str(24 * 3600)))
+MARKET_CAP_NEGATIVE_CACHE_TTL = int(os.getenv("SR_MARKET_CAP_NEGATIVE_CACHE_TTL", str(6 * 3600)))
+BREAKOUT_STATE_TTL = int(os.getenv("SR_BREAKOUT_STATE_TTL", str(7 * 24 * 3600)))
 SEM_N = int(os.getenv("SR_CONCURRENCY", "6"))
 HTTP_TIMEOUT = int(os.getenv("SR_HTTP_TIMEOUT", "18"))
 RETRIES = int(os.getenv("SR_RETRIES", "3"))
@@ -123,6 +132,8 @@ async def fetch_market_caps(session: aiohttp.ClientSession) -> tuple[dict[str, l
         log.error("CoinPaprika market-cap data unavailable; fail closed (no alerts).")
         return by_symbol, by_id
     for item in data:
+        if not isinstance(item, dict):
+            continue
         symbol = str(item.get("symbol") or "").upper()
         coin_id = str(item.get("id") or "")
         quote = (item.get("quotes") or {}).get("USD") or {}
@@ -133,6 +144,7 @@ async def fetch_market_caps(session: aiohttp.ClientSession) -> tuple[dict[str, l
                   "market_cap": cap, "rank": item.get("rank")}
         by_symbol.setdefault(symbol, []).append(record)
         by_id[coin_id] = record
+    log.info("CoinPaprika market caps loaded: %d symbols / %d assets.", len(by_symbol), len(by_id))
     return by_symbol, by_id
 
 
@@ -149,12 +161,58 @@ def resolve_market_cap(
     return matches[0] if len(matches) == 1 else None
 
 
+async def market_caps_for_universe(
+    session: aiohttp.ClientSession,
+    rows: list[dict],
+    overrides: dict[str, str],
+    state: dict,
+) -> tuple[dict[str, dict | None], int]:
+    """Resolve symbols using a persisted TTL cache and one provider fetch for misses."""
+    now = time.time()
+    cache = state.setdefault("market_caps", {})
+    result: dict[str, dict | None] = {}
+    missing: list[str] = []
+    for base in dict.fromkeys(row["base"] for row in rows):
+        entry = cache.get(base)
+        if not isinstance(entry, dict):
+            missing.append(base)
+            continue
+        override = overrides.get(base, "")
+        ttl = MARKET_CAP_CACHE_TTL if entry.get("record") else MARKET_CAP_NEGATIVE_CACHE_TTL
+        fetched_at = num(entry.get("fetched_at"))
+        if (entry.get("override", "") == override and fetched_at is not None
+                and 0 <= now - fetched_at < ttl):
+            result[base] = entry.get("record")
+        else:
+            missing.append(base)
+
+    if missing:
+        log.info("Market-cap cache: %d hit(s), %d miss(es).", len(result), len(missing))
+        by_symbol, by_id = await fetch_market_caps(session)
+        if by_id:
+            for base in missing:
+                record = resolve_market_cap(base, by_symbol, by_id, overrides)
+                result[base] = record
+                cache[base] = {"fetched_at": now, "override": overrides.get(base, ""),
+                               "record": record}
+        else:
+            log.warning("CoinPaprika unavailable; unresolved market caps fail closed.")
+            for base in missing:
+                result[base] = None
+    active = set(result)
+    state["market_caps"] = {k: v for k, v in cache.items() if k in active}
+    resolved = sum(isinstance(v, dict) for v in result.values())
+    return result, resolved
+
+
 async def fetch_gate_universe(session: aiohttp.ClientSession) -> list[dict]:
     data = await get_json(session, f"{GATE}/tickers", label="Gate futures tickers")
     if not isinstance(data, list):
         return []
     rows = []
     for item in data:
+        if not isinstance(item, dict):
+            continue
         contract = str(item.get("contract") or "").upper()
         if not contract.endswith("_USDT"):
             continue
@@ -202,7 +260,7 @@ async def fetch_bybit_1h(
             candles.append((start_ms, turnover, close))
     candles.sort(key=lambda x: x[0])
     candles = candles[-24:]
-    if len(candles) < 20:
+    if len(candles) < 24:
         return None
     latest_age = (now_ms - candles[-1][0]) / 1000
     if latest_age > 2 * 3600:
@@ -251,6 +309,55 @@ async def fetch_gate_candles(
     return rows[-limit:] if len(rows) >= min(limit, 30) else None
 
 
+def compute_market_regime(pct_up_1h: float | None, pct_up_4h: float | None) -> dict:
+    """Use the OI screener's 1H/4H breadth formula without treating it as a filter."""
+    if pct_up_1h is None or pct_up_4h is None:
+        return {"label": "DATA TIDAK CUKUP", "score": None, "conflict": False}
+    score, has_cross_confirm = compute_regime_score(pct_up_1h, pct_up_4h)
+    label = classify_regime(score, has_cross_confirm)[0]
+    return {"label": label, "score": score, "conflict": not has_cross_confirm}
+
+
+async def market_regime(session: aiohttp.ClientSession, universe: list[dict], sem: asyncio.Semaphore) -> dict:
+    """Breadth from the top 40 Gate contracts using only completed 1H and 4H bars."""
+    sample = universe[:BREADTH_SAMPLE]
+
+    async def change(item: dict, interval: str) -> float | None:
+        rows = await fetch_gate_candles(session, item["contract"], interval, 3, sem)
+        if not rows or len(rows) < 2 or rows[-2]["close"] <= 0:
+            return None
+        return (rows[-1]["close"] / rows[-2]["close"] - 1.0) * 100.0
+
+    pairs = await asyncio.gather(*[
+        asyncio.gather(change(item, "1h"), change(item, "4h")) for item in sample
+    ], return_exceptions=True)
+    changes_1h, changes_4h = [], []
+    for result in pairs:
+        if isinstance(result, BaseException):
+            continue
+        one, four = result
+        if isinstance(one, (float, int)) and math.isfinite(one):
+            changes_1h.append(float(one))
+        if isinstance(four, (float, int)) and math.isfinite(four):
+            changes_4h.append(float(four))
+    min_valid = max(1, math.ceil(BREADTH_SAMPLE / 2))
+    pct_1h = (sum(x > 0 for x in changes_1h) / len(changes_1h) * 100.0
+              if len(changes_1h) >= min_valid else None)
+    pct_4h = (sum(x > 0 for x in changes_4h) / len(changes_4h) * 100.0
+              if len(changes_4h) >= min_valid else None)
+    if pct_1h is None or pct_4h is None:
+        log.warning("Market-regime breadth insufficient: 1H %d/%d, 4H %d/%d valid.",
+                    len(changes_1h), len(sample), len(changes_4h), len(sample))
+    else:
+        log.info("Market-regime breadth: 1H %.1f%% (%d/%d), 4H %.1f%% (%d/%d), %s.",
+                 pct_1h, len(changes_1h), len(sample), pct_4h, len(changes_4h),
+                 len(sample), compute_market_regime(pct_1h, pct_4h)["label"])
+    result = compute_market_regime(pct_1h, pct_4h)
+    result.update({"pct_up_1h": pct_1h, "pct_up_4h": pct_4h,
+                   "n_1h": len(changes_1h), "n_4h": len(changes_4h)})
+    return result
+
+
 async def fetch_gate_oi(session: aiohttp.ClientSession, contract: str, semaphore: asyncio.Semaphore) -> list[float] | None:
     async with semaphore:
         data = await get_json(
@@ -290,19 +397,60 @@ def atr(candles: list[dict], period: int = 14) -> float:
     return float(np.mean(tr[-period:]))
 
 
-def daily_bias(candles: list[dict]) -> str:
-    """Simple major-trend filter. Neutral or insufficient history is not alerted."""
+def daily_trend(candles: list[dict]) -> dict:
+    """Closed 1D EMA50/200, ADX, DI and ER as directional context."""
+    plus, minus, adx, er = daily_indicators(candles)
+    context = {"bias": "NEUTRAL", "adx": adx, "di_plus": plus, "di_minus": minus, "er": er}
     if len(candles) < 210:
-        return "NEUTRAL"
+        return context
     close = np.array([x["close"] for x in candles], dtype=float)
     e50, e200 = ema(close, 50), ema(close, 200)
-    bull = close[-1] > e50[-1] > e200[-1] and e50[-1] > e50[-6]
-    bear = close[-1] < e50[-1] < e200[-1] and e50[-1] < e50[-6]
+    trend_strength = (adx is not None and adx >= DAILY_ADX_TREND
+                      and er is not None and er >= DAILY_ER_TREND)
+    bull = (trend_strength and close[-1] > e50[-1] > e200[-1] and e50[-1] > e50[-6]
+            and plus is not None and minus is not None and plus > minus)
+    bear = (trend_strength and close[-1] < e50[-1] < e200[-1] and e50[-1] < e50[-6]
+            and plus is not None and minus is not None and minus > plus)
     if bull:
-        return "BULLISH"
-    if bear:
-        return "BEARISH"
-    return "NEUTRAL"
+        context["bias"] = "BULLISH"
+    elif bear:
+        context["bias"] = "BEARISH"
+    return context
+
+
+def daily_bias(candles: list[dict]) -> str:
+    return daily_trend(candles)["bias"]
+
+
+def daily_indicators(candles: list[dict], period: int = 14, er_period: int = 20) -> tuple[float | None, float | None, float | None, float | None]:
+    """Wilder ADX/DI and efficiency ratio from completed daily candles."""
+    if len(candles) < max(period * 2, er_period + 1):
+        return None, None, None, None
+    high = np.asarray([x["high"] for x in candles], dtype=float)
+    low = np.asarray([x["low"] for x in candles], dtype=float)
+    close = np.asarray([x["close"] for x in candles], dtype=float)
+    prev_close = np.r_[close[0], close[:-1]]
+    tr = np.maximum.reduce([high - low, np.abs(high - prev_close), np.abs(low - prev_close)])
+    up = np.diff(high, prepend=high[0])
+    down = -np.diff(low, prepend=low[0])
+    plus_dm = np.where((up > down) & (up > 0), up, 0.0)
+    minus_dm = np.where((down > up) & (down > 0), down, 0.0)
+
+    def rma(values: np.ndarray) -> np.ndarray:
+        out = np.empty(len(values), dtype=float)
+        out[0] = values[0]
+        for i in range(1, len(values)):
+            out[i] = (out[i - 1] * (period - 1) + values[i]) / period
+        return out
+
+    atr_values = rma(tr)
+    plus = 100.0 * rma(plus_dm) / np.maximum(atr_values, 1e-12)
+    minus = 100.0 * rma(minus_dm) / np.maximum(atr_values, 1e-12)
+    dx = 100.0 * np.abs(plus - minus) / np.maximum(plus + minus, 1e-12)
+    adx = rma(dx)
+    path = float(np.abs(np.diff(close[-er_period - 1:])).sum())
+    er = float(abs(close[-1] - close[-1 - er_period]) / path) if path > 0 else 0.0
+    return float(plus[-1]), float(minus[-1]), float(adx[-1]), er
 
 
 def confirmed_swings(candles: list[dict], swing: int = 3) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
@@ -485,7 +633,7 @@ def bullish_rejection(candle: dict, level: dict, atr4: float) -> bool:
         return False
     close_position = (c - low) / span
     touched = low <= level["hi"] + 0.10 * atr4
-    reclaimed = c >= level["price"]
+    reclaimed = c > level["hi"]
     return bool(touched and c > o and lower_wick >= REVERSAL_WICK_BODY_RATIO * body
                 and close_position >= 0.60 and reclaimed)
 
@@ -500,7 +648,7 @@ def bearish_rejection(candle: dict, level: dict, atr4: float) -> bool:
         return False
     close_position = (c - low) / span
     touched = h >= level["lo"] - 0.10 * atr4
-    rejected = c <= level["price"]
+    rejected = c < level["lo"]
     return bool(touched and c < o and upper_wick >= REVERSAL_WICK_BODY_RATIO * body
                 and close_position <= 0.40 and rejected)
 
@@ -561,8 +709,7 @@ def confirmed_breakout(
             if count < BREAKOUT_CONFIRM_BARS:
                 continue
             distance = max(0.0, latest["close"] - level["hi"]) / atr4
-            if distance <= BREAKOUT_MAX_ATR:
-                candidates.append((level, count, distance))
+            candidates.append((level, count, distance))
         if not candidates:
             return None
         level, count, distance = max(candidates, key=lambda x: x[0]["price"])
@@ -580,8 +727,7 @@ def confirmed_breakout(
             if count < BREAKOUT_CONFIRM_BARS:
                 continue
             distance = max(0.0, level["lo"] - latest["close"]) / atr4
-            if distance <= BREAKOUT_MAX_ATR:
-                candidates.append((level, count, distance))
+            candidates.append((level, count, distance))
         if not candidates:
             return None
         level, count, distance = min(candidates, key=lambda x: x[0]["price"])
@@ -664,159 +810,159 @@ def oi_status(direction: str, price_change: float | None, oi_change: float | Non
     return "OI MIXED" if quadrant == "MIXED / LOW CHANGE" else quadrant
 
 
+def breakout_is_active(record: dict, candles4: list[dict]) -> bool:
+    direction = record.get("direction")
+    level = record.get("level")
+    confirmed_at = num(record.get("confirmed_at"))
+    if direction not in ("LONG", "SHORT") or not isinstance(level, dict) or confirmed_at is None:
+        return False
+    lo, hi = num(level.get("lo")), num(level.get("hi"))
+    if lo is None or hi is None:
+        return False
+    for candle in candles4:
+        if candle["t"] < confirmed_at:
+            continue
+        if direction == "LONG" and candle["close"] < lo:
+            return False
+        if direction == "SHORT" and candle["close"] > hi:
+            return False
+    return time.time() - confirmed_at <= BREAKOUT_STATE_TTL
+
+
 def evaluate_candidate(
     item: dict,
     candles1: list[dict],
     candles4: list[dict],
     candles1d: list[dict],
     oi_values: list[float] | None,
-) -> dict | None:
-    bias = daily_bias(candles1d)
-    if bias == "NEUTRAL" or not candles1 or not candles4:
-        return None
+    breakout_state: dict | None = None,
+) -> list[dict]:
+    """Evaluate both directions; daily trend and market regime are context only."""
+    if not candles1 or not candles4:
+        return []
+    trend = daily_trend(candles1d)
+    bias = trend["bias"]
 
-    # Rebase Gate's historical price structure to the latest Bybit completed 1H
-    # close. This keeps S/R, ATR, candle confirmation and estimated execution price
-    # on a comparable price basis while preserving Gate volume/OI context.
+    # Rebase Gate structure to the latest completed Bybit 1H close.
     gate_close = float(candles1[-1]["close"])
     price = num(item.get("bybit_last_close"), gate_close) or gate_close
     if gate_close <= 0 or price <= 0:
-        return None
+        return []
     basis = price / gate_close
     basis_pct = abs(basis - 1.0) * 100.0
     if basis_pct > MAX_VENUE_BASIS_PCT:
-        return None
+        return []
     c1 = scale_price_rows(candles1, basis)
     c4 = scale_price_rows(candles4, basis)
     levels, atr4 = build_sr_levels(c4)
     if atr4 <= 0 or not levels:
-        return None
+        return []
 
     rvol1 = rvol_1h(candles1)
-    cmf = cmf_1h(candles1)
     oi1, oi4 = oi_changes(oi_values)
     prev_close = num(item.get("bybit_prev_close"), c1[-2]["close"] if len(c1) >= 2 else price) or price
-    px1 = (price / prev_close - 1) * 100 if prev_close > 0 else 0.0
+    px1 = (price / prev_close - 1.0) * 100.0 if prev_close > 0 else 0.0
     prev_4h_close = c4[-2]["close"] if len(c4) >= 2 else c4[-1]["close"]
-    px4 = (c4[-1]["close"] / prev_4h_close - 1) * 100 if prev_4h_close > 0 else 0.0
-    setup = None
-    selected = None
-    distance = None
-    confirm_count = 0
-    rvol4 = None
-    activity_source = None
-    signal_tf = None
-    oi_for_alert = oi1
-    px_for_oi = px1
-    rvol_for_alert = rvol1
-    rvol_tf = "1H"
+    px4 = (c4[-1]["close"] / prev_4h_close - 1.0) * 100.0 if prev_4h_close > 0 else 0.0
+    saved_breakouts = breakout_state if breakout_state is not None else {}
+    candidates = []
 
-    if bias == "BULLISH":
-        # Setup A: confirmed breakout. A post-breakout retest is labeled
-        # separately and gets its own 1H activity confirmation when present.
-        br = confirmed_breakout(c4, levels, "LONG", atr4)
+    for direction in ("LONG", "SHORT"):
+        key = f"{item['symbol']}|{direction}"
+        old = saved_breakouts.get(key)
+        if old and not breakout_is_active(old, candles4):
+            saved_breakouts.pop(key, None)
+            old = None
+
+        br = confirmed_breakout(c4, levels, direction, atr4)
+        rvol4 = None
+        current_breakout = None
+        breakout_source = ""
         if br:
-            level, count, _ = br
+            level, count, break_distance = br
             rvol4 = rvol_4h(candles4, count)
             breakout_ok, breakout_source = activity_confirmation(
-                "LONG", rvol4, oi4, px4, MIN_BREAKOUT_RVOL_4H,
+                direction, rvol4, oi4, px4, MIN_BREAKOUT_RVOL_4H,
                 MIN_BREAKOUT_OI_4H_PCT,
             )
-            current_distance = max(0.0, price - level["hi"]) / atr4
-            if breakout_ok and price > level["hi"] and current_distance <= BREAKOUT_MAX_ATR:
-                confirm_count = count
-                retest_activity, retest_source = activity_confirmation(
-                    "LONG", rvol1, oi1, px1, MIN_RVOL_ACTIVITY
-                )
-                if bullish_breakout_retest(c1[-1], level, atr4) and retest_activity:
-                    selected = level
-                    distance = current_distance
-                    setup = "BREAKOUT RETEST"
-                    signal_tf = "1H breakout retest"
-                    activity_source = retest_source
+            price_outside = price > level["hi"] if direction == "LONG" else price < level["lo"]
+            if breakout_ok and price_outside:
+                old_price = num(old.get("level", {}).get("price")) if old else None
+                same_level = (old_price is not None and
+                              abs(old_price - float(level["price"])) <= max(0.3 * atr4, 0.0015 * price))
+                if same_level:
+                    current_breakout = old
                 else:
-                    selected = level
-                    distance = current_distance
-                    setup = "BREAKOUT UP"
-                    signal_tf = f"{count}x 4H body close"
-                    activity_source = breakout_source
-                    oi_for_alert, px_for_oi = oi4, px4
-                    rvol_for_alert, rvol_tf = rvol4, "4H"
+                    current_breakout = {
+                        "direction": direction, "level": level,
+                        "confirmed_at": float(c4[-1]["t"] + SECS["4h"]),
+                        "confirm_bars": count,
+                    }
+                    saved_breakouts[key] = current_breakout
+            else:
+                break_distance = math.inf
+        active = current_breakout or old
+        setup = selected = None
+        distance = None
+        confirm_count = 0
+        activity_source = ""
+        oi_for_alert, px_for_oi, rvol_for_alert, rvol_tf = oi1, px1, rvol1, "1H"
 
-        # Setup B: ordinary support reversal if no breakout signal qualified.
+        if active:
+            level = active["level"]
+            confirm_count = int(active.get("confirm_bars", BREAKOUT_CONFIRM_BARS))
+            retest_after_confirm = c1[-1]["t"] + SECS["1h"] > float(active["confirmed_at"])
+            retest_ok, retest_source = activity_confirmation(
+                direction, rvol1, oi1, px1, MIN_RVOL_ACTIVITY
+            )
+            retest_candle = (bullish_breakout_retest(c1[-1], level, atr4) if direction == "LONG"
+                             else bearish_breakdown_retest(c1[-1], level, atr4))
+            if retest_after_confirm and retest_candle and retest_ok:
+                setup = "BREAKOUT RETEST" if direction == "LONG" else "BREAKDOWN RETEST"
+                selected = level
+                distance = (max(0.0, price - level["hi"]) if direction == "LONG"
+                            else max(0.0, level["lo"] - price)) / atr4
+                activity_source = retest_source
+            elif (current_breakout and br and break_distance <= BREAKOUT_MAX_ATR):
+                setup = "BREAKOUT UP" if direction == "LONG" else "BREAKDOWN"
+                selected = level
+                distance = break_distance
+                activity_source = breakout_source
+                oi_for_alert, px_for_oi, rvol_for_alert, rvol_tf = oi4, px4, rvol4, "4H"
+
         if setup is None:
-            support = nearest_level(levels, "SUPPORT", price, atr4)
-            activity_ok, activity_source = activity_confirmation(
-                "LONG", rvol1, oi1, px1, MIN_RVOL_ACTIVITY
+            side = "SUPPORT" if direction == "LONG" else "RESISTANCE"
+            reversal = nearest_level(levels, side, price, atr4)
+            activity_ok, reversal_source = activity_confirmation(
+                direction, rvol1, oi1, px1, MIN_RVOL_ACTIVITY
             )
-            if (support and support[1] <= NEAR_ATR
-                    and bullish_rejection(c1[-1], support[0], atr4) and activity_ok):
-                selected, distance = support
-                setup = "SUPPORT REVERSAL"
-                signal_tf = "1H rejection"
-    elif bias == "BEARISH":
-        # Setup A: confirmed breakdown and optional, separately labeled retest.
-        br = confirmed_breakout(c4, levels, "SHORT", atr4)
-        if br:
-            level, count, _ = br
-            rvol4 = rvol_4h(candles4, count)
-            breakdown_ok, breakdown_source = activity_confirmation(
-                "SHORT", rvol4, oi4, px4, MIN_BREAKOUT_RVOL_4H,
-                MIN_BREAKOUT_OI_4H_PCT,
-            )
-            current_distance = max(0.0, level["lo"] - price) / atr4
-            if breakdown_ok and price < level["lo"] and current_distance <= BREAKOUT_MAX_ATR:
-                confirm_count = count
-                retest_activity, retest_source = activity_confirmation(
-                    "SHORT", rvol1, oi1, px1, MIN_RVOL_ACTIVITY
-                )
-                if bearish_breakdown_retest(c1[-1], level, atr4) and retest_activity:
-                    selected = level
-                    distance = current_distance
-                    setup = "BREAKDOWN RETEST"
-                    signal_tf = "1H breakdown retest"
-                    activity_source = retest_source
-                else:
-                    selected = level
-                    distance = current_distance
-                    setup = "BREAKDOWN"
-                    signal_tf = f"{count}x 4H body close"
-                    activity_source = breakdown_source
-                    oi_for_alert, px_for_oi = oi4, px4
-                    rvol_for_alert, rvol_tf = rvol4, "4H"
+            rejection = (bullish_rejection(c1[-1], reversal[0], atr4) if direction == "LONG" and reversal
+                         else bearish_rejection(c1[-1], reversal[0], atr4) if reversal else False)
+            if reversal and reversal[1] <= NEAR_ATR and rejection and activity_ok:
+                selected, distance = reversal
+                setup = "SUPPORT REVERSAL" if direction == "LONG" else "RESISTANCE REVERSAL"
+                activity_source = reversal_source
 
-        # Setup B: ordinary resistance reversal if no breakdown signal qualified.
-        if setup is None:
-            resistance = nearest_level(levels, "RESISTANCE", price, atr4)
-            activity_ok, activity_source = activity_confirmation(
-                "SHORT", rvol1, oi1, px1, MIN_RVOL_ACTIVITY
-            )
-            if (resistance and resistance[1] <= NEAR_ATR
-                    and bearish_rejection(c1[-1], resistance[0], atr4) and activity_ok):
-                selected, distance = resistance
-                setup = "RESISTANCE REVERSAL"
-                signal_tf = "1H rejection"
-
-    if setup is None or selected is None or distance is None:
-        return None
-
-    rr_data = estimate_rr(levels, bias, selected, price, atr4)
-    if rr_data is None or not rr_data["valid"]:
-        return None
-
-    return {
-        **item, "price": price, "bias": bias, "setup": setup,
-        "level": selected, "distance_atr": distance, "atr4": atr4,
-        "rvol": rvol1, "rvol4": rvol4, "cmf": cmf, "oi1": oi1, "oi4": oi4,
-        "oi_status": oi_status(
-            "LONG" if bias == "BULLISH" else "SHORT", px_for_oi, oi_for_alert
-        ),
-        "oi_alert_change": oi_for_alert, "oi_alert_tf": "4H" if rvol_tf == "4H" else "1H",
-        "rvol_alert": rvol_for_alert, "rvol_alert_tf": rvol_tf,
-        "px1": px1, "px4": px4, "venue_basis_pct": basis_pct, "rr_data": rr_data,
-        "activity_source": activity_source, "signal_tf": signal_tf,
-        "confirm_bars": confirm_count,
-    }
+        if setup is None or selected is None or distance is None:
+            continue
+        directional_bias = "BULLISH" if direction == "LONG" else "BEARISH"
+        rr_data = estimate_rr(levels, directional_bias, selected, price, atr4)
+        if rr_data is None or not rr_data["valid"]:
+            continue
+        candidates.append({
+            **item, "price": price, "bias": bias, "direction": direction,
+            "daily_trend": trend, "setup": setup, "level": selected,
+            "distance_atr": distance, "atr4": atr4, "rvol": rvol1,
+            "rvol4": rvol4, "oi1": oi1, "oi4": oi4,
+            "oi_status": oi_status(direction, px_for_oi, oi_for_alert),
+            "oi_alert_change": oi_for_alert,
+            "oi_alert_tf": "4H" if rvol_tf == "4H" else "1H",
+            "rvol_alert": rvol_for_alert, "rvol_alert_tf": rvol_tf,
+            "px1": px1, "px4": px4, "venue_basis_pct": basis_pct,
+            "rr_data": rr_data, "activity_source": activity_source,
+            "confirm_bars": confirm_count,
+        })
+    return candidates
 
 
 def usd(value: float | None) -> str:
@@ -833,7 +979,7 @@ def pct(value: float | None) -> str:
     return "n/a" if value is None else f"{value:+.2f}%"
 
 
-def render_alert(rows: list[dict], universe_count: int, after_bybit: int) -> str:
+def render_alert(rows: list[dict], regime: dict) -> str:
     """Compact Telegram alert; detailed diagnostics stay in the logs/code."""
     now_wib = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=7)))
     lines = [
@@ -841,10 +987,20 @@ def render_alert(rows: list[dict], universe_count: int, after_bybit: int) -> str
         f"{len(rows)} kandidat lolos · RR minimum 1:{MIN_RR:g}",
         "",
     ]
+    score = regime.get("score")
+    if score is None:
+        lines.append("MARKET DATA TIDAK CUKUP")
+    else:
+        lines.append(f"MARKET {regime['label']} · skor {score:+.2f}")
+        p1, p4 = regime.get("pct_up_1h"), regime.get("pct_up_4h")
+        if p1 is not None and p4 is not None:
+            lines.append(f"1H {p1:.0f}% naik / 4H {p4:.0f}% naik")
+        if regime.get("conflict"):
+            lines.append("Arah 1H dan 4H berbeda; regime dianggap CHOPPY.")
+    lines.append("")
     for r in rows:
-        lv = r["level"]
         rr = r["rr_data"]
-        long_side = r["bias"] == "BULLISH"
+        long_side = r["direction"] == "LONG"
         icon = "🟢" if long_side else "🔴"
         direction = "LONG" if long_side else "SHORT"
         setup_label = {
@@ -860,13 +1016,20 @@ def render_alert(rows: list[dict], universe_count: int, after_bybit: int) -> str
             f"Entry {rr['entry']:.8g} · SL {rr['stop']:.8g} · TP {rr['target']:.8g} "
             f"· <b>RR 1:{rr['rr']:.2f}</b>"
         )
+        regime_direction = ("BULLISH" if (score or 0) > 0.10 else
+                            "BEARISH" if (score or 0) < -0.10 else None)
+        alignment = ("REGIME N/A" if score is None else
+                     "REGIME UNCLEAR" if regime_direction is None else
+                     "REGIME ALIGNED" if direction == ("LONG" if regime_direction == "BULLISH" else "SHORT")
+                     else "COUNTER-REGIME")
         if r["setup"] in ("BREAKOUT UP", "BREAKDOWN"):
             confirmation = f"{r['confirm_bars']}x 4H BODY CLOSE"
         elif r["setup"] in ("BREAKOUT RETEST", "BREAKDOWN RETEST"):
             confirmation = f"1H RETEST · {r['confirm_bars']}x 4H BODY"
         else:
-            confirmation = "1H REJECTION"
-        lines.append(f"1D {r['bias']} · {confirmation}")
+            confirmation = f"1H REJECTION · S/R {r['distance_atr']:.2f} ATR"
+        lines.append(f"1D {r['bias']} · {alignment}")
+        lines.append(confirmation)
         vol_value = r.get("rvol_alert")
         vol_tf = r.get("rvol_alert_tf", "1H")
         oi_tf = r.get("oi_alert_tf", "1H")
@@ -879,27 +1042,60 @@ def render_alert(rows: list[dict], universe_count: int, after_bybit: int) -> str
     return "\n".join(lines)
 
 
-def load_state() -> dict[str, float]:
+def load_state() -> dict:
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        cutoff = time.time() - DEDUPE_HOURS * 3600
-        return {k: float(v) for k, v in data.items()
-                if isinstance(v, (int, float)) and float(v) >= cutoff}
     except (FileNotFoundError, OSError, json.JSONDecodeError, AttributeError):
-        return {}
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    cutoff = time.time() - DEDUPE_HOURS * 3600
+    if isinstance(data.get("alerts"), dict):
+        alert_data = data["alerts"]
+    else:
+        # Preserve the original flat alert-dedupe state format.
+        alert_data = data
+    alerts = {k: float(v) for k, v in alert_data.items()
+              if isinstance(k, str) and isinstance(v, (int, float)) and float(v) >= cutoff}
+    breakouts = data.get("breakouts", {})
+    if not isinstance(breakouts, dict):
+        breakouts = {}
+    breakout_cutoff = time.time() - BREAKOUT_STATE_TTL
+    breakouts = {k: v for k, v in breakouts.items()
+                 if isinstance(k, str) and isinstance(v, dict)
+                 and num(v.get("confirmed_at"), -1) >= breakout_cutoff}
+    market_caps = data.get("market_caps", {})
+    if not isinstance(market_caps, dict):
+        market_caps = {}
+    return {"alerts": alerts, "breakouts": breakouts, "market_caps": market_caps}
 
 
-def save_state(state: dict[str, float]) -> None:
+def save_state(state: dict) -> bool:
+    clean = {"alerts": state.get("alerts", {}),
+             "breakouts": state.get("breakouts", {}),
+             "market_caps": state.get("market_caps", {})}
+    encoded = json.dumps(clean, indent=2, sort_keys=True)
+    try:
+        existing = json.dumps(json.loads(STATE_FILE.read_text(encoding="utf-8")),
+                              indent=2, sort_keys=True)
+        if existing == encoded:
+            return False
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        pass
     tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    tmp.write_text(encoded, encoding="utf-8")
     tmp.replace(STATE_FILE)
+    return True
 
 
 async def send_telegram(session: aiohttp.ClientSession, message: str, dry_run: bool = False) -> bool:
-    if dry_run or not TG_TOKEN or not TG_CHAT:
-        log.warning("Telegram credentials missing or dry-run; message printed only")
+    if dry_run:
+        log.info("Telegram dry-run: preview printed; no message sent.")
         print(message)
         return True
+    if not TG_TOKEN or not TG_CHAT:
+        log.error("Telegram credentials missing; delivery skipped.")
+        return False
     chunks, current = [], ""
     for line in message.split("\n"):
         if len(current) + len(line) + 1 > 3800:
@@ -920,97 +1116,129 @@ async def send_telegram(session: aiohttp.ClientSession, message: str, dry_run: b
                 if response.status != 200:
                     log.error("Telegram HTTP %s: %s", response.status, (await response.text())[:300])
                     return False
+                result = await response.json()
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    log.error("Telegram API did not confirm delivery.")
+                    return False
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             log.error("Telegram error: %s", exc)
             return False
         await asyncio.sleep(0.3)
+    log.info("Telegram delivery confirmed: %d message chunk(s).", len(chunks))
     return True
 
 
+async def _scan_with_state(session: aiohttp.ClientSession, dry_run: bool, state: dict) -> int:
+    overrides = load_symbol_overrides()
+    gate_rows = await fetch_gate_universe(session)
+    if not gate_rows:
+        log.info("Gate universe unavailable or empty; no Telegram message sent.")
+        return 0
+    sem = asyncio.Semaphore(SEM_N)
+    regime_task = market_regime(session, gate_rows, sem)
+    caps_task = market_caps_for_universe(session, gate_rows, overrides, state)
+    regime, (caps, _) = await asyncio.gather(regime_task, caps_task)
+
+    universe = []
+    for row in gate_rows:
+        cap_data = caps.get(row["base"])
+        if cap_data is None:
+            log.info("Market cap missing or ticker ambiguous for %s; excluded.", row["base"])
+            continue
+        if cap_data["market_cap"] < MIN_MARKET_CAP:
+            log.info("Market cap below minimum for %s; excluded.", row["base"])
+            continue
+        universe.append({**row, "market_cap": cap_data["market_cap"],
+                         "coin_name": cap_data["name"], "coin_id": cap_data["id"]})
+    log.info("Gate eligible=%d | market-cap +$1B verified=%d | regime=%s",
+             len(gate_rows), len(universe), regime["label"])
+    if not universe:
+        log.info("No asset passed market-cap + Gate turnover filters.")
+        return 0
+
+    bybit_results = await asyncio.gather(*[
+        fetch_bybit_1h(session, x["symbol"], sem) for x in universe
+    ], return_exceptions=True)
+    validated = []
+    for item, result in zip(universe, bybit_results):
+        if isinstance(result, dict) and result["bybit_turnover"] >= MIN_BYBIT_TURNOVER:
+            validated.append({**item, **result})
+        else:
+            log.info("Bybit USDT perpetual/24H turnover not verified for %s; excluded.", item["symbol"])
+    log.info("Bybit verified with turnover >= %s: %d/%d",
+             usd(MIN_BYBIT_TURNOVER), len(validated), len(universe))
+    if not validated:
+        log.info("No asset passed Bybit availability + turnover filter.")
+        return 0
+
+    breakout_state = state.setdefault("breakouts", {})
+
+    async def analyze_one(item: dict) -> list[dict]:
+        c1, c4, c1d, oi = await asyncio.gather(
+            fetch_gate_candles(session, item["contract"], "1h", 40, sem),
+            fetch_gate_candles(session, item["contract"], "4h", 140, sem),
+            fetch_gate_candles(session, item["contract"], "1d", 260, sem),
+            fetch_gate_oi(session, item["contract"], sem),
+        )
+        if not c1 or not c4 or not c1d:
+            log.warning("Historical candle data incomplete for %s; candidate analysis skipped.",
+                        item["symbol"])
+            return []
+        if oi is None:
+            log.info("OI data unavailable for %s; only volume may confirm activity.", item["symbol"])
+        return evaluate_candidate(item, c1, c4, c1d, oi, breakout_state)
+
+    analyzed = await asyncio.gather(*[analyze_one(x) for x in validated], return_exceptions=True)
+    candidates = []
+    for item, result in zip(validated, analyzed):
+        if isinstance(result, BaseException):
+            log.warning("Candidate analysis failed for %s: %s", item["symbol"], result)
+        elif isinstance(result, list):
+            candidates.extend(result)
+    for candidate in candidates:
+        score = regime.get("score")
+        market_direction = "BULLISH" if score is not None and score > 0.10 else (
+            "BEARISH" if score is not None and score < -0.10 else None)
+        candidate["regime_alignment"] = (
+            "REGIME N/A" if score is None else "REGIME UNCLEAR" if market_direction is None else
+            "REGIME ALIGNED" if candidate["direction"] == ("LONG" if market_direction == "BULLISH" else "SHORT")
+            else "COUNTER-REGIME"
+        )
+    candidates.sort(key=lambda x: (
+        x["distance_atr"], -x["level"]["strength"], -x["rr_data"]["rr"],
+        -(x.get("rvol_alert") or 0.0),
+        -(abs(x["oi1"]) if x["oi1"] is not None else 0.0),
+    ))
+    log.info("Setups found: %d/%d Bybit-validated assets", len(candidates), len(validated))
+    if not candidates:
+        log.info("No S/R setup passed. No Telegram message sent.")
+        return 0
+
+    now = time.time()
+    alerts = state.setdefault("alerts", {})
+    fresh = [candidate for candidate in candidates
+             if f"{candidate['symbol']}|{candidate['setup']}" not in alerts][:MAX_ALERTS]
+    if not fresh:
+        log.info("Setups exist, but all are within deduplication window. No alert sent.")
+        return 0
+    log.info("Sending %d fresh candidate(s) to Telegram (maximum %d).", len(fresh), MAX_ALERTS)
+    sent = await send_telegram(session, render_alert(fresh, regime), dry_run)
+    if sent and not dry_run:
+        for candidate in fresh:
+            alerts[f"{candidate['symbol']}|{candidate['setup']}"] = now
+    return 0 if sent else 1
+
+
 async def scan(dry_run: bool = False) -> int:
+    state = load_state()
     headers = {"Accept": "application/json", "User-Agent": "crypto-ai-agent-sr/1.0"}
     connector = aiohttp.TCPConnector(limit=SEM_N * 2, ttl_dns_cache=300)
-    async with aiohttp.ClientSession(headers=headers, connector=connector) as session:
-        by_symbol, by_id = await fetch_market_caps(session)
-        if not by_id:
-            log.error("Stopping: market-cap source unavailable.")
-            return 2
-        overrides = load_symbol_overrides()
-        gate_rows = await fetch_gate_universe(session)
-        universe = []
-        ambiguous = 0
-        for row in gate_rows:
-            cap_data = resolve_market_cap(row["base"], by_symbol, by_id, overrides)
-            if cap_data is None:
-                if row["base"] in by_symbol and len(by_symbol[row["base"]]) > 1:
-                    ambiguous += 1
-                continue
-            if cap_data["market_cap"] < MIN_MARKET_CAP:
-                continue
-            universe.append({**row, "market_cap": cap_data["market_cap"],
-                             "coin_name": cap_data["name"], "coin_id": cap_data["id"]})
-        log.info("Gate eligible=%d | market-cap matched=%d | ambiguous symbols=%d",
-                 len(gate_rows), len(universe), ambiguous)
-        if not universe:
-            log.info("No asset passed market-cap + Gate turnover filters.")
-            return 0
-
-        sem = asyncio.Semaphore(SEM_N)
-        bybit_results = await asyncio.gather(*[
-            fetch_bybit_1h(session, x["symbol"], sem) for x in universe
-        ], return_exceptions=True)
-        validated = []
-        for item, result in zip(universe, bybit_results):
-            if isinstance(result, dict) and result["bybit_turnover"] >= MIN_BYBIT_TURNOVER:
-                validated.append({**item, **result})
-        log.info("Bybit verified with turnover >= %s: %d/%d", usd(MIN_BYBIT_TURNOVER), len(validated), len(universe))
-        if not validated:
-            log.info("No asset passed Bybit availability + turnover filter.")
-            return 0
-
-        async def analyze_one(item: dict) -> dict | None:
-            c1, c4, c1d, oi = await asyncio.gather(
-                fetch_gate_candles(session, item["contract"], "1h", 40, sem),
-                fetch_gate_candles(session, item["contract"], "4h", 140, sem),
-                fetch_gate_candles(session, item["contract"], "1d", 260, sem),
-                fetch_gate_oi(session, item["contract"], sem),
-            )
-            if not c1 or not c4 or not c1d:
-                return None
-            return evaluate_candidate(item, c1, c4, c1d, oi)
-
-        analyzed = await asyncio.gather(*[analyze_one(x) for x in validated], return_exceptions=True)
-        candidates = [x for x in analyzed if isinstance(x, dict)]
-        candidates.sort(key=lambda x: (
-            x["distance_atr"], -x["level"]["strength"],
-            -x["rr_data"]["rr"], -(x.get("rvol_alert") or 0.0),
-            -(abs(x["oi1"]) if x["oi1"] is not None else 0.0),
-        ))
-        log.info("Setups found: %d/%d Bybit-validated assets", len(candidates), len(validated))
-        if not candidates:
-            log.info("No S/R setup passed. No Telegram message sent.")
-            return 0
-
-        state = load_state()
-        fresh = []
-        now = time.time()
-        for candidate in candidates:
-            key = f"{candidate['symbol']}|{candidate['setup']}"
-            if key in state:
-                continue
-            fresh.append(candidate)
-        if not fresh:
-            log.info("Setups exist, but all are within deduplication window. No alert sent.")
-            return 0
-        fresh = fresh[:MAX_ALERTS]
-        message = render_alert(fresh, len(gate_rows), len(validated))
-        sent = await send_telegram(session, message, dry_run)
-        if sent and not dry_run:
-            for candidate in fresh:
-                key = f"{candidate['symbol']}|{candidate['setup']}"
-                state[key] = now
-            save_state(state)
-        return 0 if sent else 1
+    try:
+        async with aiohttp.ClientSession(headers=headers, connector=connector) as session:
+            return await _scan_with_state(session, dry_run, state)
+    finally:
+        if not dry_run and save_state(state):
+            log.info("S/R state updated.")
 
 
 def selftest() -> int:
@@ -1028,11 +1256,22 @@ def selftest() -> int:
     assert daily_bias(mk(up)) == "BULLISH"
     assert daily_bias(mk(down)) == "BEARISH"
     assert daily_bias(mk(up[:100])) == "NEUTRAL"
+    pdi, mdi, adx_value, er_value = daily_indicators(mk(up))
+    assert pdi is not None and mdi is not None and adx_value is not None and er_value is not None
+    assert pdi > mdi and adx_value > 0 and 0 <= er_value <= 1
+    regime = compute_market_regime(88.0, 82.0)
+    assert regime["label"] == "BULLISH KUAT" and regime["score"] >= 0.30
+    conflict = compute_market_regime(70.0, 30.0)
+    assert conflict["label"] == "CHOPPY" and conflict["score"] == 0.0 and conflict["conflict"]
+    assert compute_market_regime(60.0, None)["label"] == "DATA TIDAK CUKUP"
     sample = mk(np.array([100, 102, 105, 102, 100, 103, 107, 103, 101, 104, 108, 104, 102, 105, 109, 105] * 10, dtype=float))
     hi, lo = confirmed_swings(sample, 3)
     assert all(i < len(sample) - 3 for i, _ in hi + lo)
     assert oi_quadrant(0.5, 1.0) == "LONG BUILDUP"
     assert oi_quadrant(-0.5, 1.0) == "SHORT BUILDUP"
+    assert oi_quadrant(0.5, -1.0) == "SHORT COVERING"
+    assert oi_quadrant(-0.5, -1.0) == "LONG UNWINDING"
+    assert oi_status("LONG", 0.1, 0.02) == "OI NORMAL"
 
     support = {"side": "SUPPORT", "lo": 96.0, "hi": 97.0, "price": 96.5, "strength": 3.0, "touches": 4}
     resistance = {"side": "RESISTANCE", "lo": 110.0, "hi": 111.0, "price": 110.5, "strength": 3.0, "touches": 5}
@@ -1075,15 +1314,22 @@ def selftest() -> int:
     ]
     found_down = confirmed_breakout(two_body_breakdown, [support_zone], "SHORT", 2.0)
     assert found_down is not None and found_down[1] == 2
+    breakout_time = time.time() - 100.0
+    active_breakout = {"direction": "LONG", "level": resistance_zone,
+                       "confirmed_at": breakout_time, "confirm_bars": 2}
+    assert breakout_is_active(active_breakout, [{"t": breakout_time, "close": 101.0}])
+    assert not breakout_is_active(active_breakout, [{"t": breakout_time, "close": 98.0}])
 
     bullish_reject = {"open": 97.0, "high": 100.0, "low": 95.0, "close": 99.0}
     bearish_reject = {"open": 103.0, "high": 105.0, "low": 100.0, "close": 101.0}
     assert bullish_rejection(bullish_reject, support, 2.0)
     assert bearish_rejection(bearish_reject, short_resistance, 2.0)
+    assert not bullish_rejection({"open": 96.0, "high": 100.0, "low": 95.0, "close": 96.9}, support, 2.0)
+    assert not bearish_rejection({"open": 104.0, "high": 105.2, "low": 102.3, "close": 103.1}, short_resistance, 2.0)
 
     vols = [{"volume": 100.0} for _ in range(22)]
-    vols[-2]["volume"] = 200.0
     vols[-1]["volume"] = 200.0
+    assert rvol_1h(vols) == 2.0
     assert rvol_4h(vols, 2) > 1.0
     # Activity rules: strong volume can confirm with normal OI; OI-only
     # confirmation requires OI expansion and price moving in the same direction.
@@ -1119,17 +1365,41 @@ def selftest() -> int:
     BREAKOUT_CONFIRM_BARS = configured_confirmation_bars
     assert oi_status("LONG", 0.2, 0.02) == "OI NORMAL"
     compact_message = render_alert([{
-        "symbol": "ETHUSDT", "setup": "BREAKOUT RETEST", "bias": "BULLISH",
+        "symbol": "ETHUSDT", "setup": "BREAKOUT RETEST", "bias": "BULLISH", "direction": "LONG",
         "level": resistance_zone, "distance_atr": 0.12,
         "rr_data": {"entry": 101.4, "stop": 98.0, "target": 108.2, "rr": 2.0},
         "confirm_bars": 2, "rvol_alert": 1.4, "oi_status": "OI NORMAL",
         "market_cap": 4_300_000_000, "bybit_turnover": 12_600_000,
         "funding": None,
-    }], 100, 30)
+    }], {"label": "BEARISH KUAT", "score": -0.76, "pct_up_1h": 12.0,
+         "pct_up_4h": 12.0, "conflict": False})
     assert "BREAKOUT RETEST" in compact_message and "1H RETEST" in compact_message
     assert "1H VOL 1.4x · 1H OI NORMAL" in compact_message
+    assert "MARKET BEARISH KUAT · skor -0.76" in compact_message
+    assert "COUNTER-REGIME" in compact_message
     assert "CMF" not in compact_message and "Funding" not in compact_message
-    print("SELFTEST OK: daily bias, S/R, reversal rejection, confirmed 4H breakout/breakdown, post-breakout retest, wick rejection, directional volume/OI confirmation, compact alerts and RR filter")
+    global STATE_FILE
+    original_state_file = STATE_FILE
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            STATE_FILE = Path(directory) / "sr_state.json"
+            test_state = {"alerts": {"ETHUSDT|BREAKOUT RETEST": time.time()},
+                          "breakouts": {"ETHUSDT|LONG": active_breakout},
+                          "market_caps": {"ETH": {"fetched_at": time.time(),
+                                                   "override": "", "record": {"id": "eth"}}}}
+            assert save_state(test_state)
+            assert load_state()["breakouts"]["ETHUSDT|LONG"]["direction"] == "LONG"
+            assert not save_state(test_state)
+    finally:
+        STATE_FILE = original_state_file
+    global TG_TOKEN, TG_CHAT
+    original_tg = TG_TOKEN, TG_CHAT
+    try:
+        TG_TOKEN, TG_CHAT = "", ""
+        assert not asyncio.run(send_telegram(None, "mock alert", dry_run=False))
+    finally:
+        TG_TOKEN, TG_CHAT = original_tg
+    print("SELFTEST OK: daily EMA/ADX/DI/ER context, market breadth regime, S/R, reversal, confirmed 4H breakout/breakdown, persisted breakout/retest, OI/volume confirmation, compact alerts, dedupe state and RR filter")
     return 0
 
 
