@@ -293,6 +293,17 @@
         "symbol": "ENA"
       }
     },
+    "ENJ": {
+      "fetched_at": 1798883978.542942,
+      "override": "",
+      "record": {
+        "id": "enj-enjin-coin",
+        "market_cap": 41269868.0,
+        "name": "Enjin Coin",
+        "rank": 336,
+        "symbol": "ENJ"
+      }
+    },
     "ETC": {
       "fetched_at": 1798883195.650128,
       "override": "",
