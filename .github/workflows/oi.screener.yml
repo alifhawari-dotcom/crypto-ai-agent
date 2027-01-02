@@ -21,7 +21,7 @@
 #  (DD_TELEGRAM_TOKEN / DD_TELEGRAM_CHAT_ID). Jika secret DD kosong,
 #  otomatis jatuh ke bot OI.
 
-name: OI/Funding/LS-Ratio Screener
+name: OI/Funding/LS-Ratio and S/R Screener
 
 on:
   workflow_dispatch:
@@ -38,7 +38,7 @@ permissions:
 jobs:
   oi_screener_job:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -76,3 +76,39 @@ jobs:
           OI_TELEGRAM_CHAT_ID: ${{ secrets.OI_TELEGRAM_CHAT_ID }}
           FLOW_DIAGNOSTIC: ${{ secrets.FLOW_DIAGNOSTIC }}
         run: python flow_screener.py
+
+      - name: S/R Scanner Self-Test
+        run: python sr_screener.py --selftest
+
+      - name: Run S/R Scanner
+        env:
+          OI_TELEGRAM_TOKEN: ${{ secrets.OI_TELEGRAM_TOKEN }}
+          OI_TELEGRAM_CHAT_ID: ${{ secrets.OI_TELEGRAM_CHAT_ID }}
+          SR_MIN_MARKET_CAP: "1000000000"
+          SR_MIN_GATE_TURNOVER: "1000000"
+          SR_MIN_BYBIT_TURNOVER: "5000000"
+          SR_MIN_RVOL_ACTIVITY: "1.2"
+          SR_MIN_OI_ACTIVITY_PCT: "0.10"
+          SR_BREAKOUT_CONFIRM_BARS: "2"
+          SR_MIN_BREAKOUT_RVOL_4H: "1.50"
+          SR_MIN_BREAKOUT_OI_4H_PCT: "0.50"
+          SR_MAX_VENUE_BASIS_PCT: "1.00"
+          SR_REVERSAL_WICK_BODY_RATIO: "0.80"
+          SR_NEAR_ATR: "0.50"
+          SR_BREAKOUT_MAX_ATR: "1.20"
+          SR_MIN_RR: "2.0"
+          SR_STOP_BUFFER_ATR: "0.25"
+          SR_DEDUPE_HOURS: "4"
+          SR_MAX_ALERTS: "5"
+        run: python sr_screener.py
+
+      - name: Commit S/R State
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          if [ -f sr_state.json ]; then
+            git add sr_state.json
+            git diff --staged --quiet || git commit -m "chore: persist SR scanner state [skip ci]"
+            git push
+          fi

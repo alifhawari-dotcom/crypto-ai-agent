@@ -1,0 +1,3 @@
+{
+  "_comment": "Optional explicit overrides: Gate base symbol -> CoinPaprika coin id. Use only after verifying the asset identity. Example: {\"ABC\": \"abc-verified-id\"}"
+}
