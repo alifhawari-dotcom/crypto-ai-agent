@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Hourly Support/Resistance market scanner for Gate.io data + Bybit execution validation.
+"""Hourly Support/Resistance market scanner using Gate.io data and a local symbol filter.
 
-Pipeline: CoinPaprika market cap -> Gate USDT futures turnover -> Bybit USDT
-perpetual/24H turnover -> 1D directional context -> 4H S/R reversal, breakout
-and persisted retest -> market-regime, RVOL and OI context.
+Pipeline: CoinPaprika market cap -> Gate USDT futures turnover -> local Bybit
+symbol allowlist -> 1D directional context -> 4H S/R reversal, breakout and
+persisted retest -> market-regime, RVOL and Gate OI context.
 
 The scanner is intentionally a watchlist generator, not an automatic entry system.
 All market thresholds are configurable via environment variables.
@@ -32,7 +32,6 @@ log = logging.getLogger("sr")
 
 GATE = "https://api.gateio.ws/api/v4/futures/usdt"
 COINPAPRIKA = "https://api.coinpaprika.com/v1"
-BYBIT = "https://api.bybit.com/v5/market"
 MAP_FILE = Path(__file__).with_name("marketcap_symbol_map.json")
 STATE_FILE = Path(__file__).with_name("sr_state.json")
 BYBIT_SYMBOLS_FILE = Path(__file__).with_name("bybit_symbols.json")
@@ -40,13 +39,11 @@ BYBIT_SYMBOLS_FILE = Path(__file__).with_name("bybit_symbols.json")
 # First-pass defaults; adjust only after observing scan volume and false positives.
 MIN_MARKET_CAP = float(os.getenv("SR_MIN_MARKET_CAP", "1000000000"))
 MIN_GATE_TURNOVER = float(os.getenv("SR_MIN_GATE_TURNOVER", "1000000"))
-MIN_BYBIT_TURNOVER = float(os.getenv("SR_MIN_BYBIT_TURNOVER", "5000000"))
 MIN_RVOL_ACTIVITY = float(os.getenv("SR_MIN_RVOL_ACTIVITY", "1.20"))
 MIN_OI_CONFIRM_PCT = float(os.getenv("SR_MIN_OI_ACTIVITY_PCT", "0.10"))
 BREAKOUT_CONFIRM_BARS = max(2, min(3, int(os.getenv("SR_BREAKOUT_CONFIRM_BARS", "2"))))
 MIN_BREAKOUT_RVOL_4H = float(os.getenv("SR_MIN_BREAKOUT_RVOL_4H", "1.50"))
 MIN_BREAKOUT_OI_4H_PCT = float(os.getenv("SR_MIN_BREAKOUT_OI_4H_PCT", "0.50"))
-MAX_VENUE_BASIS_PCT = float(os.getenv("SR_MAX_VENUE_BASIS_PCT", "1.00"))
 REVERSAL_WICK_BODY_RATIO = float(os.getenv("SR_REVERSAL_WICK_BODY_RATIO", "0.80"))
 NEAR_ATR = float(os.getenv("SR_NEAR_ATR", "0.50"))
 BREAKOUT_MAX_ATR = float(os.getenv("SR_BREAKOUT_MAX_ATR", "1.20"))
@@ -87,20 +84,16 @@ async def get_json(
     url: str,
     params: dict[str, Any] | None = None,
     label: str = "request",
-    return_http_status: bool = False,
 ) -> Any:
-    last_status: int | None = None
     for attempt in range(RETRIES):
         try:
             timeout = aiohttp.ClientTimeout(total=HTTP_TIMEOUT)
             async with session.get(url, params=params, timeout=timeout) as response:
-                last_status = response.status
                 if response.status == 200:
-                    body = await response.json()
-                    return (response.status, body) if return_http_status else body
+                    return await response.json()
                 if response.status in (403, 451):
                     log.warning("%s blocked (HTTP %s)", label, response.status)
-                    return (response.status, None) if return_http_status else None
+                    return None
                 if response.status == 429:
                     await asyncio.sleep(2 + attempt * 2)
                 elif response.status >= 500:
@@ -113,7 +106,7 @@ async def get_json(
             log.warning("%s attempt %s: %s", label, attempt + 1, exc)
         if attempt < RETRIES - 1:
             await asyncio.sleep(1 + attempt)
-    return (last_status, None) if return_http_status else None
+    return None
 
 
 def normalize_bybit_symbol(value: Any) -> str | None:
@@ -181,15 +174,10 @@ def partition_bybit_allowlist(
     return matched, unmatched
 
 
-def venue_basis_pct(bybit_price: float, gate_price: float) -> float | None:
-    if bybit_price <= 0 or gate_price <= 0:
-        return None
-    return abs(bybit_price / gate_price - 1.0) * 100.0
-
-
-def venue_basis_passes(bybit_price: float, gate_price: float) -> bool:
-    basis = venue_basis_pct(bybit_price, gate_price)
-    return basis is not None and basis <= MAX_VENUE_BASIS_PCT
+def filter_allowlisted_candidates(candidates: list[dict], allowlist: set[str]) -> list[dict]:
+    eligible = {normalize_bybit_symbol(symbol) for symbol in allowlist}
+    return [candidate for candidate in candidates
+            if normalize_bybit_symbol(candidate.get("symbol")) in eligible]
 
 
 def load_symbol_overrides() -> dict[str, str]:
@@ -307,59 +295,6 @@ async def fetch_gate_universe(session: aiohttp.ClientSession) -> list[dict]:
                      "funding": num(item.get("funding_rate"))})
     rows.sort(key=lambda x: x["gate_turnover"], reverse=True)
     return rows[:MAX_UNIVERSE]
-
-
-async def fetch_bybit_1h(
-    session: aiohttp.ClientSession,
-    symbol: str,
-    semaphore: asyncio.Semaphore,
-) -> dict | None:
-    """A successful, fresh linear K-line validates the tradable Bybit symbol.
-    Turnover is summed across 24 completed 1H candles, in USDT for linear pairs.
-    """
-    async with semaphore:
-        status, data = await get_json(
-            session, f"{BYBIT}/kline",
-            {"category": "linear", "symbol": symbol, "interval": "60", "limit": 30},
-            f"Bybit K-line {symbol}",
-            return_http_status=True,
-        )
-    if status in (403, 451):
-        return {"verification_status": f"http_{status}"}
-    if status != 200:
-        return {"verification_status": "request_failed"}
-    if not isinstance(data, dict) or data.get("retCode") != 0:
-        return {"verification_status": "api_unverified"}
-    result = data.get("result")
-    if not isinstance(result, dict) or not isinstance(result.get("list"), list):
-        return {"verification_status": "api_unverified"}
-    raw = result["list"]
-    candles = []
-    now_ms = int(time.time() * 1000)
-    for item in raw:
-        if not isinstance(item, (list, tuple)) or len(item) < 7:
-            continue
-        try:
-            start_ms = int(item[0])
-        except (TypeError, ValueError):
-            continue
-        close = num(item[4])
-        turnover = num(item[6])
-        if (close is not None and close > 0 and turnover is not None and turnover >= 0
-                and start_ms + 3_600_000 <= now_ms):
-            candles.append((start_ms, turnover, close))
-    candles.sort(key=lambda x: x[0])
-    candles = candles[-24:]
-    if len(candles) < 24:
-        return {"verification_status": "insufficient_candles"}
-    latest_age = (now_ms - candles[-1][0]) / 1000
-    if latest_age > 2 * 3600:
-        return {"verification_status": "stale_data"}
-    return {
-        "verification_status": "verified",
-        "bybit_turnover": sum(x[1] for x in candles), "bybit_bars": len(candles),
-        "bybit_last_close": candles[-1][2], "bybit_prev_close": candles[-2][2],
-    }
 
 
 async def fetch_gate_candles(
@@ -703,17 +638,6 @@ def rvol_4h(candles4: list[dict], confirmation_bars: int) -> float | None:
     return signal / baseline if baseline > 0 else None
 
 
-def scale_price_rows(rows: list[dict], factor: float) -> list[dict]:
-    """Return price-scaled copies; volume and timestamps remain unchanged."""
-    scaled = []
-    for row in rows:
-        copy = dict(row)
-        for key in ("open", "high", "low", "close"):
-            copy[key] = float(copy[key]) * factor
-        scaled.append(copy)
-    return scaled
-
-
 def bullish_rejection(candle: dict, level: dict, atr4: float) -> bool:
     """A completed 1H bullish rejection at support, not a mere proximity signal."""
     o, h, low, c = (float(candle[k]) for k in ("open", "high", "low", "close"))
@@ -934,27 +858,18 @@ def evaluate_candidate(
     trend = daily_trend(candles1d)
     bias = trend["bias"]
 
-    # Rebase Gate structure to the latest completed Bybit 1H close.
-    gate_close = float(candles1[-1]["close"])
-    price = num(item.get("bybit_last_close"), gate_close) or gate_close
-    if gate_close <= 0 or price <= 0:
+    price = float(candles1[-1]["close"])
+    if price <= 0:
         return []
-    basis_pct = venue_basis_pct(price, gate_close)
-    if basis_pct is None or basis_pct > MAX_VENUE_BASIS_PCT:
-        log.info("%s rejected: Gate/Bybit price basis %s exceeds %.2f%% or is invalid.",
-                 item["symbol"], "n/a" if basis_pct is None else f"{basis_pct:.3f}%",
-                 MAX_VENUE_BASIS_PCT)
-        return []
-    basis = price / gate_close
-    c1 = scale_price_rows(candles1, basis)
-    c4 = scale_price_rows(candles4, basis)
+    c1 = candles1
+    c4 = candles4
     levels, atr4 = build_sr_levels(c4)
     if atr4 <= 0 or not levels:
         return []
 
     rvol1 = rvol_1h(candles1)
     oi1, oi4 = oi_changes(oi_values)
-    prev_close = num(item.get("bybit_prev_close"), c1[-2]["close"] if len(c1) >= 2 else price) or price
+    prev_close = c1[-2]["close"] if len(c1) >= 2 else price
     px1 = (price / prev_close - 1.0) * 100.0 if prev_close > 0 else 0.0
     prev_4h_close = c4[-2]["close"] if len(c4) >= 2 else c4[-1]["close"]
     px4 = (c4[-1]["close"] / prev_4h_close - 1.0) * 100.0 if prev_4h_close > 0 else 0.0
@@ -1052,7 +967,7 @@ def evaluate_candidate(
             "oi_alert_change": oi_for_alert,
             "oi_alert_tf": "4H" if rvol_tf == "4H" else "1H",
             "rvol_alert": rvol_for_alert, "rvol_alert_tf": rvol_tf,
-            "px1": px1, "px4": px4, "venue_basis_pct": basis_pct,
+            "px1": px1, "px4": px4,
             "rr_data": rr_data, "activity_source": activity_source,
             "confirm_bars": confirm_count,
         })
@@ -1130,7 +1045,7 @@ def render_alert(rows: list[dict], regime: dict) -> str:
         vol_text = f"{vol_tf} VOL {vol_value:.1f}x" if vol_value is not None else f"{vol_tf} VOL n/a"
         lines.append(
             f"{vol_text} · {oi_tf} {r.get('oi_status', 'OI N/A')} · "
-            f"MC {usd(r['market_cap'])} · Bybit 24H {usd(r['bybit_turnover'])}"
+            f"MC {usd(r['market_cap'])} · Gate 24H {usd(r['gate_turnover'])}"
         )
         lines.append("")
     return "\n".join(lines)
@@ -1259,62 +1174,14 @@ async def _scan_with_state(
     log.info("Local Bybit allowlist matched: %d | unmatched: %d (market-cap-qualified set)",
              len(allowlisted), len(unmatched))
     for item in unmatched:
-        log.info("%s is not in local historical Bybit allowlist; excluded before live check.",
+        log.info("%s is absent from bybit_symbols.json; excluded from S/R analysis.",
                  item["symbol"])
     if not allowlisted:
         log.info("No market-cap-qualified symbol is in local Bybit allowlist.")
-        log.info("Live Bybit verified: 0 | Bybit HTTP 403: 0 | turnover qualified: 0 | final candidates: 0")
+        log.info("Allowlist-eligible symbols: 0 | final candidates: 0")
         return 0
 
-    bybit_results = await asyncio.gather(*[
-        fetch_bybit_1h(session, x["symbol"], sem) for x in allowlisted
-    ], return_exceptions=True)
-    validated = []
-    live_verified = http_403 = http_451 = request_unverified = turnover_below = 0
-    for item, result in zip(allowlisted, bybit_results):
-        if isinstance(result, BaseException):
-            request_unverified += 1
-            log.warning("%s local allowlist matched; live Bybit verification failed: %s",
-                        item["symbol"], result)
-            continue
-        if not isinstance(result, dict):
-            request_unverified += 1
-            log.warning("%s local allowlist matched; live Bybit verification returned no result.",
-                        item["symbol"])
-            continue
-        verification = result.get("verification_status")
-        if verification == "http_403":
-            http_403 += 1
-            log.warning("%s is in the local historical allowlist; live Bybit availability, "
-                        "turnover, and price basis are unverified (HTTP 403).", item["symbol"])
-            continue
-        if verification == "http_451":
-            http_451 += 1
-            log.warning("%s is in the local historical allowlist; live Bybit availability, "
-                        "turnover, and price basis are unverified (HTTP 451).", item["symbol"])
-            continue
-        if verification != "verified":
-            request_unverified += 1
-            log.info("%s local allowlist matched; live Bybit validation incomplete: %s.",
-                     item["symbol"], verification or "unknown")
-            continue
-        live_verified += 1
-        if result["bybit_turnover"] >= MIN_BYBIT_TURNOVER:
-            validated.append({**item, **result})
-        else:
-            turnover_below += 1
-            log.info("%s live Bybit verified, but 24H turnover %s is below minimum %s.",
-                     item["symbol"], usd(result["bybit_turnover"]), usd(MIN_BYBIT_TURNOVER))
-    log.info("Live Bybit verified: %d | Bybit HTTP 403: %d | HTTP 451: %d | "
-             "other live-unverified: %d | turnover below minimum: %d | turnover qualified: %d",
-             live_verified, http_403, http_451, request_unverified, turnover_below, len(validated))
-    if http_403 or http_451:
-        log.warning("Allowlist membership is historical only; blocked symbols remain live-unverified, "
-                    "not confirmed unavailable.")
-    if not validated:
-        log.info("No asset passed Bybit availability + turnover filter.")
-        log.info("Setup detection and RR calculation not reached; final candidates: 0.")
-        return 0
+    log.info("Allowlist-eligible symbols for Gate data analysis: %d", len(allowlisted))
 
     breakout_state = state.setdefault("breakouts", {})
 
@@ -1333,9 +1200,9 @@ async def _scan_with_state(
             log.info("OI data unavailable for %s; only volume may confirm activity.", item["symbol"])
         return evaluate_candidate(item, c1, c4, c1d, oi, breakout_state)
 
-    analyzed = await asyncio.gather(*[analyze_one(x) for x in validated], return_exceptions=True)
+    analyzed = await asyncio.gather(*[analyze_one(x) for x in allowlisted], return_exceptions=True)
     candidates = []
-    for item, result in zip(validated, analyzed):
+    for item, result in zip(allowlisted, analyzed):
         if isinstance(result, BaseException):
             log.warning("Candidate analysis failed for %s: %s", item["symbol"], result)
         elif isinstance(result, list):
@@ -1354,10 +1221,19 @@ async def _scan_with_state(
         -(x.get("rvol_alert") or 0.0),
         -(abs(x["oi1"]) if x["oi1"] is not None else 0.0),
     ))
-    log.info("Setup and RR analysis completed for %d Bybit turnover-qualified asset(s).", len(validated))
+    log.info("Setup and RR analysis completed for %d allowlist-eligible asset(s).", len(allowlisted))
     log.info("Final candidates: %d", len(candidates))
     if not candidates:
         log.info("No S/R setup passed. No Telegram message sent.")
+        return 0
+
+    # Final delivery gate: only locally listed symbols can reach Telegram.
+    before_allowlist = len(candidates)
+    candidates = filter_allowlisted_candidates(candidates, bybit_allowlist)
+    log.info("Final local symbol eligibility filter: %d/%d candidate(s) retained.",
+             len(candidates), before_allowlist)
+    if not candidates:
+        log.info("No locally eligible S/R candidates. No Telegram message sent.")
         return 0
 
     now = time.time()
@@ -1518,7 +1394,7 @@ def selftest() -> int:
         "level": resistance_zone, "distance_atr": 0.12,
         "rr_data": {"entry": 101.4, "stop": 98.0, "target": 108.2, "rr": 2.0},
         "confirm_bars": 2, "rvol_alert": 1.4, "oi_status": "OI NORMAL",
-        "market_cap": 4_300_000_000, "bybit_turnover": 12_600_000,
+        "market_cap": 4_300_000_000, "gate_turnover": 12_600_000,
         "funding": None,
     }], {"label": "BEARISH KUAT", "score": -0.76, "pct_up_1h": 12.0,
          "pct_up_4h": 12.0, "conflict": False})
@@ -1526,17 +1402,22 @@ def selftest() -> int:
     assert "1H VOL 1.4x · 1H OI NORMAL" in compact_message
     assert "MARKET BEARISH KUAT · skor -0.76" in compact_message
     assert "COUNTER-REGIME" in compact_message
+    assert "Gate 24H $12.6M" in compact_message
+    assert "Bybit 24H" not in compact_message
     assert "CMF" not in compact_message and "Funding" not in compact_message
 
-    # Historical Bybit allowlist is a filter only; live K-line checks remain required.
+    # The local Bybit symbol file is the only Bybit-related scanner dependency.
     assert normalize_bybit_symbol(" eth usdt \t") == "ETHUSDT"
     assert normalize_bybit_symbol(" ") is None
+    assert "fetch_bybit_1h" not in globals()
     real_allowlist = load_bybit_symbols()
     assert real_allowlist is not None and "ETHUSDT" in real_allowlist
     gate_test_rows = [{"symbol": " ethusdt "}, {"symbol": "NOTLISTEDUSDT"}]
     matched, unmatched = partition_bybit_allowlist(gate_test_rows, {"ETHUSDT"})
     assert len(matched) == 1 and matched[0] == gate_test_rows[0]
     assert len(unmatched) == 1 and unmatched[0] == gate_test_rows[1]
+    test_candidates = [{"symbol": "ethusdt"}, {"symbol": "NOTLISTEDUSDT"}]
+    assert filter_allowlisted_candidates(test_candidates, {"ETHUSDT"}) == [test_candidates[0]]
     with tempfile.TemporaryDirectory() as directory:
         folder = Path(directory)
         assert load_bybit_symbols(folder / "missing.json") is None
@@ -1549,42 +1430,6 @@ def selftest() -> int:
                               encoding="utf-8")
         duplicate_symbols = load_bybit_symbols(duplicates)
         assert duplicate_symbols == {"ETHUSDT"}
-
-    global get_json
-    original_get_json = get_json
-    now_ms = int(time.time() * 1000)
-    last_closed_start = (now_ms // 3_600_000 - 1) * 3_600_000
-
-    def mocked_kline_response(turnover_per_bar: float) -> dict:
-        rows = []
-        for index in range(24):
-            start_ms = last_closed_start - (23 - index) * 3_600_000
-            rows.append([str(start_ms), "100", "101", "99", "100", "10",
-                         str(turnover_per_bar)])
-        return {"retCode": 0, "result": {"list": rows}}
-
-    async def mocked_bybit_get_json(_session, _url, params=None, _label=None, **kwargs):
-        if params["symbol"] == "TEST403USDT":
-            return 403, None
-        if params["symbol"] == "TESTLOWUSDT":
-            return 200, mocked_kline_response(100_000.0)
-        return 200, mocked_kline_response(250_000.0)
-
-    get_json = mocked_bybit_get_json
-    try:
-        mock_sem = asyncio.Semaphore(1)
-        blocked = asyncio.run(fetch_bybit_1h(None, "TEST403USDT", mock_sem))
-        verified = asyncio.run(fetch_bybit_1h(None, "TESTOKUSDT", mock_sem))
-        low_turnover = asyncio.run(fetch_bybit_1h(None, "TESTLOWUSDT", mock_sem))
-    finally:
-        get_json = original_get_json
-    assert blocked == {"verification_status": "http_403"}
-    assert verified["verification_status"] == "verified" and verified["bybit_bars"] == 24
-    assert verified["bybit_turnover"] >= MIN_BYBIT_TURNOVER
-    assert low_turnover["verification_status"] == "verified"
-    assert low_turnover["bybit_turnover"] < MIN_BYBIT_TURNOVER
-    assert venue_basis_passes(100.5, 100.0)
-    assert not venue_basis_passes(101.1, 100.0)
 
     global STATE_FILE
     original_state_file = STATE_FILE
@@ -1607,13 +1452,13 @@ def selftest() -> int:
         assert not asyncio.run(send_telegram(None, "mock alert", dry_run=False))
     finally:
         TG_TOKEN, TG_CHAT = original_tg
-    print("SELFTEST OK: S/R strategy, Bybit allowlist validation/matching, 403 handling, "
-          "live 24-candle verification, turnover and basis filters, persisted breakout/dedupe state")
+    print("SELFTEST OK: S/R strategy, local Bybit symbol allowlist, Gate market data, "
+          "persisted breakout/dedupe state")
     return 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Hourly S/R scanner (Gate data + Bybit validation)")
+    parser = argparse.ArgumentParser(description="Hourly S/R scanner (Gate data + local symbol allowlist)")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print Telegram message without sending")
     args = parser.parse_args()
