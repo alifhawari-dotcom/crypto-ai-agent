@@ -1,26 +1,4 @@
-# .github/workflows/oi.screener.yml
-#
-# PEMICU:
-#  1. workflow_dispatch - WAJIB ADA. Ini pintu yang dipakai cron-job.org
-#     (endpoint /actions/workflows/<file>/dispatches). Kalau dihapus,
-#     cron-job.org langsung gagal 422. Juga dipakai untuk Run workflow manual.
-#  2. schedule - cadangan longgar (tiap jam). Sengaja TIDAK 15 menit supaya
-#     tidak tabrakan dengan cron-job.org yang sudah menangani frekuensi tinggi.
-#     Fungsinya jaring pengaman kalau cron-job.org down / token kedaluwarsa.
-#
-# REGIME STATE:
-#  oi_screener.py menulis regime_state.json tiap run (untuk deteksi reversal
-#  di cycle berikutnya). Step "Commit regime state" di bawah men-commit file
-#  itu balik ke repo. "[skip ci]" di commit message WAJIB ada, supaya commit
-#  ini sendiri tidak memicu run workflow baru (infinite loop trigger).
-#
-# MONEY FLOW SCREENER (ditambahkan, additive):
-#  Dijalankan SETELAH commit regime state, dengan continue-on-error, supaya
-#  kalau flow_screener.py gagal, OI screener & regime state tetap aman.
-#  Ikut pemicu cron-job.org milik OI screener, tapi pesan dikirim ke bot DD
-#  (DD_TELEGRAM_TOKEN / DD_TELEGRAM_CHAT_ID). Jika secret DD kosong,
-#  otomatis jatuh ke bot OI.
-
+# cron-job.org dispatches this workflow hourly; GitHub's schedule is the fallback.
 name: OI/Funding/LS-Ratio and S/R Screener
 
 on:
@@ -33,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write   # wajib untuk step commit regime_state.json di bawah
+  contents: write
 
 jobs:
   oi_screener_job:
@@ -49,33 +27,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install Dependencies
-        run: pip install aiohttp pandas numpy
-
-      - name: Run OI/Funding/LS-Ratio Screener
-        env:
-          OI_TELEGRAM_TOKEN: ${{ secrets.OI_TELEGRAM_TOKEN }}
-          OI_TELEGRAM_CHAT_ID: ${{ secrets.OI_TELEGRAM_CHAT_ID }}
-          OI_DIAGNOSTIC: ${{ secrets.OI_DIAGNOSTIC }}
-          OI_DETAIL: ${{ secrets.OI_DETAIL }}
-        run: python oi_screener.py
-
-      - name: Commit regime state
-        run: |
-          git config user.name "github-actions"
-          git config user.email "actions@github.com"
-          git add regime_state.json
-          git diff --staged --quiet || git commit -m "chore: update regime state [skip ci]"
-          git push
-
-      - name: Run Money Flow Screener
-        continue-on-error: true
-        env:
-          DD_TELEGRAM_TOKEN: ${{ secrets.DD_TELEGRAM_TOKEN }}
-          DD_TELEGRAM_CHAT_ID: ${{ secrets.DD_TELEGRAM_CHAT_ID }}
-          OI_TELEGRAM_TOKEN: ${{ secrets.OI_TELEGRAM_TOKEN }}
-          OI_TELEGRAM_CHAT_ID: ${{ secrets.OI_TELEGRAM_CHAT_ID }}
-          FLOW_DIAGNOSTIC: ${{ secrets.FLOW_DIAGNOSTIC }}
-        run: python flow_screener.py
+        run: pip install aiohttp numpy
 
       - name: S/R Scanner Self-Test
         run: python sr_screener.py --selftest
